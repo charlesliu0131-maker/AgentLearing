@@ -2,7 +2,7 @@
 
 > 训练营伴随项目。**每天在前一天代码的基础上增量修改，最终长成一个完整可运行的 Agent。**
 > 规则全文见 `../AGENTS.md`，代码规范见 `../Knowledge/05-代码项目与提交.md`。
-> **分卷**：本文件只保留当前模块；模块验收通过后整段移到 `log/M<n>-*.md`，§七表格记一行。本文件由 Agent 维护：Agent 写「今日任务」→ 你写代码 → 我批改 → 通过后由 Agent 追加「完成记录」并提交 GitHub。
+> **分卷**：本文件只保留当前模块；模块验收通过后整段移到 `log/M<n>-*.md`，§五表格记一行。本文件由 Agent 维护：Agent 写「今日任务」→ 你写代码 → 我批改 → 通过后由 Agent 追加「完成记录」并提交 GitHub。
 
 ---
 
@@ -54,29 +54,36 @@ Coding/
 
 ---
 
-## 三、今日任务模板（Agent 填写）
+## 三、任务与记录模板（Agent 使用）
 
-```markdown
-## Dn · YYYY-MM-DD · 主题
+**布置模板**
 
-### 基于哪里改
+````markdown
+### Dn · YYYY-MM-DD · 主题
+
+#### 基于哪里改
 - 起点：`app/xxx.py` 的 `某函数`（现状一句话）
 
-### 今日任务
+#### 任务
 1. 【新增】……（文件名 + 函数名 + 职责）
 2. 【修改】……（改哪个函数、加什么行为、为什么）
 3. 【验证】……（要打印/断言的数字或表）
 
-### 验收标准
-- [ ] `python cli.py xxx` 能跑通，输出……
-- [ ] 故意制造失败 X，行为是……
-- [ ] 新增代码不超过 N 行 / 不引入新依赖（除非说明理由）
+#### 不许做什么
+- ……
+
+#### 验收（Agent 会真跑）
+```bash
+<pin 命令>            # 期望输出
 ```
 
-### 完成记录模板（批改通过后 Agent 追加）
+- [ ] ……
+````
+
+**完成记录模板（批改通过后 Agent 追加）**
 
 ```markdown
-### Dn 完成记录 · YYYY-MM-DD
+#### 完成记录 · YYYY-MM-DD
 
 今日实现 XXX 功能。
 
@@ -84,18 +91,40 @@ Coding/
 - 修改 `old_func`：增添 XXX 能力，原调用方式不变 / 签名变更点。
 - 新增文件 `app/xxx.py`：职责一句话。
 
-**验证**：贴关键命令与真实输出（数字，不是"运行成功"）。
+**验证**：关键命令与真实输出（数字，不是"运行成功"）。
 **提交**：`feat(scope): 中文描述`
 ```
 
+## 四、提交流程
+
+细则见 `../Knowledge/05-代码项目与提交.md`。要点：批改通过才提交；`pytest -q` 全绿；暂存区无 `.env` / `sk-`；Conventional Commits + 中文；push 后读回验证。提交由 Agent 执行。
+
 ---
 
-## 四、Day 0 · 脚手架（约 30 分钟）
+## 五、当前进度
 
-### 基于哪里改
+- **仓库**：`origin/main` 已建立，最新提交 `cd29218`
+- **已完成**：Day 0 脚手架（`b74dcf4`）
+- **进行中**：D1 作业已布置（`request.md` §六）
+- **已提交**：2 次
+
+### 已完成模块（归档后追加）
+| 模块 | 完成日 | 归档文件 |
+|---|---|---|
+| — | — | — |
+
+---
+
+## 六、每日任务
+
+> 最新一天在最下面。模块验收通过后，把该模块的所有日任务整段移到 `log/M<n>-*.md`。
+
+### Day 0 · 脚手架（已完成）
+
+#### 基于哪里改
 空仓库，无代码。第 0 天，不碰课程内容，只搭地基。
 
-### 任务
+#### 任务
 
 **1. 工程骨架（5 分钟）**
 ```bash
@@ -121,13 +150,13 @@ touch app/__init__.py
 **4. 第一条测试（5 分钟）→ `tests/test_config.py`**
 - `test_missing_key_raises`：`monkeypatch.delenv` 清掉变量 + `monkeypatch.chdir(tmp_path)` 避开项目 `.env`，断言抛 `ValidationError` 且信息里含 `deepseek_api_key`
 
-### 不许做什么
+#### 不许做什么
 - 不许 `pip install` 进系统环境
 - 不许把 key 写进代码、`.env.example`、`request.md`
 - 不许提前建 `app/llm/`（那是 D1）
 - 不许加"以后可能用到"的抽象层
 
-### 验收（这些我会真跑）
+#### 验收（这些我会真跑）
 ```bash
 python cli.py ping                                       # 三行，key=set
 mv .env .env.bak && python cli.py ping; echo "exit=$?"   # 人话 + exit=1
@@ -141,7 +170,7 @@ pytest -q                                                # 1 passed
 
 ---
 
-### Day 0 完成记录 · 2026-12-06
+#### 完成记录 · 2026-12-06
 
 今日实现工程脚手架与统一配置入口。
 
@@ -160,31 +189,103 @@ pytest -q                                                # 1 passed
 
 ---
 
-## 五、D1 · 模型 API 的本质（**等你发笔记后我填具体任务**）
+### D1 · 模型 API 的本质（2.5–3 小时 · 待做）
 
-预习范围（不提前写死，按你笔记的深浅调整）：
-- `app/llm/client.py` 统一调用入口 + usage/latency 记录
-- `exp/01_usage.py` 参数实验（temperature / top_p / max_tokens → 输出变化表）
-- `app/llm/errors.py` 错误分类表（401 / 429 / 5xx / 超时 → 重试 / 降级 / 放弃）
+#### 基于哪里改
+- 起点：`app/config.py` 的 `Settings`（已能读 key/base_url/model）、`cli.py` 的 `main()`（已支持 `ping`）
+- 今天**不碰** Day 0 的两个文件的结构，只扩展
 
----
+#### 任务
 
-## 六、提交流程
+**1. `app/llm/client.py`（约 60 行）**
+```python
+@dataclass
+class ChatResult:
+    text: str
+    prompt_tokens: int
+    completion_tokens: int
+    latency_ms: float
+    model: str
+    finish_reason: str
 
-细则见 `../Knowledge/05-代码项目与提交.md`。要点：批改通过才提交；`pytest -q` 全绿；暂存区无 `.env` / `sk-`；Conventional Commits + 中文；push 后读回验证。提交由 Agent 执行。
+class LLMHTTPError(Exception):
+    status_code: int
+    body: str
 
-> ⚠️ 待确认：远程仓库地址。本机 `gh` 未安装，提交需要先确定用 HTTPS + PAT 还是 SSH key。
+class LLMClient:
+    def __init__(self, settings: Settings, timeout_s: float = 30.0): ...
+    def chat(self, messages: list[dict], *, temperature: float = 0.0,
+             max_tokens: int = 512, model: str | None = None) -> ChatResult: ...
+```
+- 用 **httpx 直连** `{base_url}/chat/completions`，**不用 openai SDK**（SDK 把状态码、超时、重试都藏起来了，今天要看原始行为）
+- 读 `choices[0].message.content`、`usage.prompt_tokens/completion_tokens`、`finish_reason`、`model`
+- 延迟用 `time.perf_counter()` 包住整个请求，单位 ms
+- 非 2xx 抛 `LLMHTTPError(status_code, body[:500])`，不要吞
 
----
+**2. `app/llm/errors.py`（约 40 行）**
+```python
+class Decision(StrEnum): RETRY / FALLBACK / FATAL
+def classify(exc: Exception) -> tuple[Decision, str]   # (决策, 一句原因)
+```
+映射（按你笔记 1.5 的表，但要落到代码）：
 
-## 七、当前进度
-
-- **仓库**：`Coding/` 已 `git init -b main`，`origin` → AgentLearing.git（空仓库，首推建 main）
-- **已完成**：Day 0 脚手架（`b74dcf4`）
-- **进行中**：D1 待笔记
-- **已提交**：1 次
-
-### 已完成模块（归档后追加）
-| 模块 | 完成日 | 归档文件 |
+| 输入 | 决策 | 备注 |
 |---|---|---|
-| — | — | — |
+| `LLMHTTPError` 401 / 402 / 403 | FATAL | 配置或余额问题，重试只会更糟 |
+| 404（model 不存在） | FATAL | 名字写错，重试无用 |
+| 429 | RETRY | 若响应头有 `Retry-After`，原因里带上它 |
+| 5xx | RETRY | 服务端过载 |
+| 400 / 422 | FATAL | 本地修复请求体 |
+| `httpx.TimeoutException` / `ConnectError` | RETRY | 传输层，有边界重试 |
+| `finish_reason == "length"` 或解析失败 | FALLBACK | 换模型/加预算，不是重发 |
+| 其他 | FATAL | 默认不猜 |
+
+- 今天**只做分类，不写重试循环**（那是 M1 后段）
+- 函数必须是纯函数：不 sleep、不调用 API，方便单测
+
+**3. `cli.py` 加子命令 `chat`**
+```bash
+python cli.py chat "用一句话解释 SSE"
+```
+- 打印：回答正文 / `tokens=prompt+completion / latency=..ms / model=.. / finish=..`
+- `ping` 行为不变
+
+**4. `exp/01_params.py`**
+同一 prompt（固定字符串）跑：
+- `temperature` 0 / 0.7 / 1.5，各 2 次
+- `max_tokens=20` 一次（故意截断）
+- 打印表格：`参数 | 长度 | finish_reason | 前 30 字`
+- 结尾用一句话说明：`temperature=0` 两次输出是否完全相同，为什么
+
+**5. `exp/02_errors.py`**
+构造并分类 4 种错误（每种打印 `status/异常类型 → 决策 + 原因`）：
+- 错 key（改 `settings.deepseek_api_key` 为 `sk-wrong`）
+- 不存在的 model（`model="no-such-model"`）
+- 超长 prompt（塞 20 万字符，看 400/413）
+- 错误 base_url（指向不存在的域名，看连接错误）
+
+**6. `tests/test_errors.py`（≥5 条）**
+- 401→FATAL、429→RETRY（带 Retry-After 时原因含它）、500→RETRY、Timeout→RETRY、`length`→FALLBACK、未知异常→FATAL
+- 用构造的异常对象，不打真 API
+
+#### 不许做什么
+- 不做流式（D2）
+- 不写重试/退避循环（今天只分类）
+- 不引入 `openai` SDK
+- 不实现模型切换（只返回 FALLBACK 决策）
+- 不重构 Day 0 的文件
+
+#### 验收（我会真跑）
+```bash
+python cli.py ping                                   # 仍正常
+python cli.py chat "用一句话解释 SSE"                  # 正文 + tokens + latency + finish
+python exp/01_params.py                              # 参数表 + temperature=0 结论
+python exp/02_errors.py                              # 4 种错误 → 决策
+pytest -q                                            # ≥5 passed
+git grep -n "sk-\|DEEPSEEK_API_KEY=" -- ':!*.lock'   # 空
+```
+
+- [ ] `ChatResult` 的 latency 是真实测量（不是 0.0、不是写死）
+- [ ] 429 的分类原因里能看到 `Retry-After`（有就用，没有就说明没有）
+- [ ] `exp/01_params.py` 里 `max_tokens=20` 那行 `finish_reason` 是 `length`
+- [ ] `errors.py` 里没有任何 `sleep` / 网络调用
