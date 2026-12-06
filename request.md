@@ -141,6 +141,25 @@ pytest -q                                                # 1 passed
 
 ---
 
+### Day 0 完成记录 · 2026-12-06
+
+今日实现工程脚手架与统一配置入口。
+
+- 定义 `Settings(BaseSettings)`：从 `.env` 读取 `deepseek_api_key` / `deepseek_base_url` / `default_model`，缺 key 抛 `ValidationError`。
+- 新增 `cli.py: ping()`：打印 `model` / `base_url` / `key=set|missing`，缺配置输出人话并 `exit 1`，不抛 traceback。
+- 新增 `tests/test_config.py: test_missing_key_raises`：清环境变量 + chdir 临时目录，断言缺 key 抛错。
+- 修改 `pyproject.toml`：加 `[tool.pytest.ini_options] pythonpath = ["."]`，让 `pytest -q` 直接跑也能 import `app`。
+
+**验证**
+- `cli.py ping` → `model=deepseek-chat` / `base_url=https://api.deepseek.com` / `key=set`，exit 0
+- 改名 `.env` → 人话 + `exit=1`
+- `pytest -q` → 1 passed；变异验证（给字段加默认值后测试失败）证明非假绿
+- `git check-ignore .env` 命中
+
+**提交**：`b74dcf4 feat(config): 脚手架与统一配置入口`
+
+---
+
 ## 五、D1 · 模型 API 的本质（**等你发笔记后我填具体任务**）
 
 预习范围（不提前写死，按你笔记的深浅调整）：
@@ -161,9 +180,9 @@ pytest -q                                                # 1 passed
 ## 七、当前进度
 
 - **仓库**：`Coding/` 已 `git init -b main`，`origin` → AgentLearing.git（空仓库，首推建 main）
-- **已完成**：无（Day 0 待做）
-- **进行中**：Day 0 脚手架
-- **已提交**：0 次
+- **已完成**：Day 0 脚手架（`b74dcf4`）
+- **进行中**：D1 待笔记
+- **已提交**：1 次
 
 ### 已完成模块（归档后追加）
 | 模块 | 完成日 | 归档文件 |
