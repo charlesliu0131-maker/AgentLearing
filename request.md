@@ -104,9 +104,9 @@ Coding/
 ## 五、当前进度
 
 - **仓库**：`origin/main` 已建立，最新提交 `cd29218`
-- **已完成**：Day 0 脚手架（`b74dcf4`）
-- **进行中**：D1 作业已布置（`request.md` §六）
-- **已提交**：2 次
+- **已完成**：Day 0 脚手架（`b74dcf4`）、D1 调用层（`1db6ec3`）
+- **进行中**：D2 SSE 待开始
+- **已提交**：4 次
 
 ### 已完成模块（归档后追加）
 | 模块 | 完成日 | 归档文件 |
@@ -289,3 +289,27 @@ git grep -n "sk-\|DEEPSEEK_API_KEY=" -- ':!*.lock'   # 空
 - [ ] 429 的分类原因里能看到 `Retry-After`（有就用，没有就说明没有）
 - [ ] `exp/01_params.py` 里 `max_tokens=20` 那行 `finish_reason` 是 `length`
 - [ ] `errors.py` 里没有任何 `sleep` / 网络调用
+
+#### 完成记录 · 2026-12-07
+
+今日实现 D1：统一 LLM 调用入口与错误分类，两条实验链跑通真实 API。
+
+- 定义 `LLMClient.chat()`：httpx 直连 `/chat/completions`，返回 `ChatResult`（text / prompt_tokens / completion_tokens / latency_ms / model / finish_reason）；非 2xx 抛 `LLMHTTPError`（含 status_code、body、retry_after）；结构异常抛 `ResponseParseError`。
+- 定义 `classify(exc)`：纯函数——401/402/403/404/400/422 → FATAL，429/5xx/Timeout/ConnectError → RETRY，`ResponseParseError` 或 `finish_reason=length` → FALLBACK。
+- 修改 `cli.py`：新增 `chat` 子命令；抽出 `_read_settings()`，ping 与 chat 共用一套缺配置提示。
+- 新增 `app/llm/__init__.py`：导出 ChatResult / LLMClient / LLMHTTPError / ResponseParseError / Decision / classify。
+- 新增 `exp/01_params.py`、`exp/02_errors.py`、`tests/test_errors.py`。
+
+**验证**
+- `pytest -q` → **10 passed**
+- `python cli.py chat "用一句话解释 SSE 是什么"` → `tokens=10+30 / latency=408ms / finish=stop`
+- `exp/01_params.py` → **temperature=0 两次输出 75 vs 57 字符，实测不确定**；`max_tokens=20` → `finish_reason=length`
+- `exp/02_errors.py` → 错 key 401/fatal；错 model 400/fatal；错 base_url ConnectError/retry；20 万字符 prompt 未报错
+- mock 探针（本地假上游）→ 429 带 `Retry-After=7` → retry 且原因含 7；400 → fatal
+
+**实测发现（与课程假设不一致，值得记）**
+- 模型名写错返回 **400 而非 404**；DeepSeek 提示可用模型是 `deepseek-flash` / `deepseek-v4-pro`
+- 配置里的 `deepseek-chat` 是别名，响应 `model` 字段实际返回 `deepseek-flash`
+- 20 万字符 prompt 没有触发 400/413，说明上下文窗口足够大或被服务端静默处理
+
+**提交**：`1db6ec3 feat(llm): 统一调用入口与错误分类（D1）`
