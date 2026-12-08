@@ -401,3 +401,7 @@ pytest -q                                   # ≥16 passed
 - `curl -N` 只关自身输出缓冲，不是 SSE 解析器；拿它判断「流式是否正常」会误判
 
 **提交**：`89f0e4e feat(llm): SSE 解析与流式输出（D2）`
+
+**批改后修正**
+- `739fe72`: streaming 改用只读属性（`client.url` / `headers` / `timeout_s` / `settings`），不再访问私有字段
+- `f64dd09`: 流结束时丢弃未以空行终结的残帧（SSE 规范要求；保留会把「没说完」伪装成「说完了」）
