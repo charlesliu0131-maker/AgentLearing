@@ -104,9 +104,9 @@ Coding/
 ## 五、当前进度
 
 - **仓库**：`origin/main` 已建立，最新提交 `cd29218`
-- **已完成**：Day 0 脚手架（`b74dcf4`）、D1 调用层（`1db6ec3`）
-- **进行中**：D2 流式（作业已布置）
-- **已提交**：4 次
+- **已完成**：Day 0（`b74dcf4`）、D1（`1db6ec3`）、D2（`89f0e4e`）
+- **进行中**：D3 待笔记
+- **已提交**：7 次
 
 ### 已完成模块（归档后追加）
 | 模块 | 完成日 | 归档文件 |
@@ -377,3 +377,27 @@ pytest -q                                   # ≥16 passed
 - [ ] 跨 chunk 半帧的测试真的喂了两个不完整的 chunk
 - [ ] `exp/03` 记录的是具体现象，不是"失败"
 - [ ] `streaming.py` 里没有 `response.text`（那会把流一次性读完）
+
+#### 完成记录 · 2026-12-08
+
+今日实现 D2：SSE 解析层与流式输出。
+
+- 定义 `iter_sse_events(chunks)`：增量 UTF-8 解码（多字节字符跨 chunk 不乱码）、双换行分帧、半帧跨 chunk、注释心跳忽略、多行 `data:` 拼接、`[DONE]` 终止、末尾残帧收尾。
+- 定义 `stream_chat(client, messages)`：`httpx.stream` + `stream_options.include_usage`，逐段 yield `delta.content`，返回 `ChatStream`（完整消费后可读 `usage`）。
+- 修改 `cli.py`：新增 `--stream`，边收边 `flush`；抽出 `_make_client()`。
+- 新增 `exp/03_sse_raw.py`：手写 SSE 生产者（event/id/retry/注释/data），裸 socket 计时证明逐帧到达；`/broken` 少一个空行。
+- 新增 `exp/03_token_ratio.py`：1k/10k/100k 字符 → 504/5004/50004 tokens。
+- 新增 `tests/test_streaming.py`：8 条，含 CRLF 跨 chunk。
+
+**验证**
+- `pytest -q` → **18 passed**
+- 非流式 `chat` 行为不变 → `tokens=8+1 / latency=614ms`
+- `--stream` → **19 段**，首段 381ms、末段 496ms、`usage.completion_tokens=19`（真逐段，不是最后一次性 flush）
+- `exp/03` → `/ok` 180 字节 / 3 帧 / 残留 0；`/broken` 179 字节 / **2 帧 / 残留 59 字节**
+- 密钥扫描 clean；`streaming.py` 无 `response.text`
+
+**实测结论**
+- 少写一个空行**不是报错**：连接不关时该帧永远等；连接关闭时按规范被**静默丢弃**——这是最难查的一类 bug，curl 还会正常退出
+- `curl -N` 只关自身输出缓冲，不是 SSE 解析器；拿它判断「流式是否正常」会误判
+
+**提交**：`89f0e4e feat(llm): SSE 解析与流式输出（D2）`
