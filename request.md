@@ -105,7 +105,7 @@ Coding/
 
 - **仓库**：`origin/main` 已建立，最新提交 `cd29218`
 - **已完成**：Day 0 脚手架（`b74dcf4`）、D1 调用层（`1db6ec3`）
-- **进行中**：D2 SSE 待开始
+- **进行中**：D2 流式（作业已布置）
 - **已提交**：4 次
 
 ### 已完成模块（归档后追加）
@@ -313,3 +313,67 @@ git grep -n "sk-\|DEEPSEEK_API_KEY=" -- ':!*.lock'   # 空
 - 20 万字符 prompt 没有触发 400/413，说明上下文窗口足够大或被服务端静默处理
 
 **提交**：`1db6ec3 feat(llm): 统一调用入口与错误分类（D1）`
+
+---
+
+### D2 · SSE 与流式输出（2.5–3 小时 · 待做）
+
+#### 基于哪里改
+- 起点：`app/llm/client.py` 的 `chat()` 是**非流式**（一次返回全文）；`cli.py` 有 `ping` / `chat`
+- 今天不动 `chat()` 的行为，只在旁边加流式路径
+
+#### 任务
+
+**1. `app/llm/streaming.py`（约 50 行）**
+```python
+@dataclass
+class SSEEvent:
+    event: str | None
+    data: str
+    id: str | None
+    retry: int | None
+
+def iter_sse_events(chunks: Iterable[bytes]) -> Iterator[SSEEvent]: ...
+def stream_chat(client: LLMClient, messages: list[dict], **kw) -> Iterator[str]: ...
+```
+- `iter_sse_events`：按**两个换行**分帧（`\n\n`，兼容 `\r\n\r\n`）；必须能处理**跨 chunk 的半帧**；`:` 开头是注释心跳，跳过；多行 `data:` 用 `\n` 拼接；`[DONE]` 作为终止
+- `stream_chat`：httpx 流式请求，`stream_options={"include_usage": True}`，逐段 yield `choices[0].delta.content`；末帧 usage 要能拿到
+
+**2. `cli.py` 加 `--stream`**
+```bash
+python cli.py chat --stream "讲个笑话"
+```
+- 边收边 `print(..., end="", flush=True)`；结束后单独一行打印 tokens / 总耗时
+- `chat`（非流式）行为不变
+
+**3. `exp/03_sse_raw.py`（约 40 行）**
+- 用 `http.server` 手写一个 SSE 生产者：每 0.3 秒发一帧，帧里带 `event:` `id:` `retry:` 和一个注释心跳
+- 用 `curl -N` 观察原始字节，记下 `repr()` 或 `od -c` 的差异
+- 然后**故意少写一个换行**，记录客户端的具体现象（不是"不行"，要写清是卡住、报错、还是攒到最后一次性出）
+
+**4. `tests/test_streaming.py`（≥6 条）**
+- 单个完整事件
+- **半帧跨两个 chunk**
+- 多行 `data:` 拼接
+- 注释行 `: ping` 被忽略
+- `[DONE]` 终止
+- `\r\n\r\n` 分帧
+
+#### 不许做什么
+- 不改 `chat()` 的非流式行为
+- 不引 `openai` SDK
+- 不做断线重连 / 自动恢复（今天只理解机制，不实现）
+- 不加工具调用（M2）
+
+#### 验收（我会真跑）
+```bash
+python cli.py chat "hi"                     # 非流式不变
+python cli.py chat --stream "讲个笑话"       # 至少 5 段，不是一次性全出
+python exp/03_sse_raw.py                    # 打印少换行前后的差异
+pytest -q                                   # ≥16 passed
+```
+
+- [ ] 流式输出确实是逐段到达（看时间戳，不是最后一次 flush）
+- [ ] 跨 chunk 半帧的测试真的喂了两个不完整的 chunk
+- [ ] `exp/03` 记录的是具体现象，不是"失败"
+- [ ] `streaming.py` 里没有 `response.text`（那会把流一次性读完）
