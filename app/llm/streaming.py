@@ -104,7 +104,7 @@ def stream_chat(client: LLMClient, messages: list[dict], **kw) -> ChatStream:
     返回的 `ChatStream` 带 `usage` 属性（dict），完整消费后可读到末帧的 token 统计。
     """
     payload: dict[str, Any] = {
-        "model": kw.pop("model", None) or client._settings.default_model,
+        "model": kw.pop("model", None) or client.settings.default_model,
         "messages": messages,
         "temperature": kw.pop("temperature", 0.0),
         "max_tokens": kw.pop("max_tokens", 512),
@@ -118,10 +118,10 @@ def stream_chat(client: LLMClient, messages: list[dict], **kw) -> ChatStream:
     def _iter() -> Iterator[str]:
         with httpx.stream(
             "POST",
-            client._url,
+            client.url,
             json=payload,
-            headers=client._headers,
-            timeout=client._timeout_s,
+            headers=client.headers,
+            timeout=client.timeout_s,
         ) as response:
             if not response.is_success:
                 body = response.read().decode("utf-8", "replace")

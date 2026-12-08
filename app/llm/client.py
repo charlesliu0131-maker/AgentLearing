@@ -40,6 +40,24 @@ class LLMClient:
         self._url = f"{settings.deepseek_base_url.rstrip('/')}/chat/completions"
         self._headers = {"Authorization": f"Bearer {settings.deepseek_api_key}"}
 
+    @property
+    def settings(self) -> Settings:
+        return self._settings
+
+    @property
+    def url(self) -> str:
+        """Chat Completions 端点。"""
+        return self._url
+
+    @property
+    def headers(self) -> dict[str, str]:
+        """请求头（含 Authorization，**不要打印**）。"""
+        return self._headers
+
+    @property
+    def timeout_s(self) -> float:
+        return self._timeout_s
+
     def chat(self, messages: list[dict], *, temperature: float = 0.0,
              max_tokens: int = 512, model: str | None = None) -> ChatResult:
         payload = {
