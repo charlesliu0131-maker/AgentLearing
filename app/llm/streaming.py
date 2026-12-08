@@ -43,12 +43,7 @@ def iter_sse_events(chunks: Iterable[bytes]) -> Iterator[SSEEvent]:
                 return
             yield event
 
-    # 收尾：最后一段没以空行结束时也要处理。
-    tail = (buffer + decoder.decode(b"", final=True)).replace("\r\n", "\n").strip()
-    if tail:
-        event = _parse_frame(tail)
-        if event is not None and event.data.strip() != "[DONE]":
-            yield event
+    # 流结束：buffer 里若有未以空行终结的残帧，直接丢弃，不解析。
 
 
 def _parse_frame(frame: str) -> SSEEvent | None:
