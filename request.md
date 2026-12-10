@@ -103,10 +103,10 @@ Coding/
 
 ## 五、当前进度
 
-- **仓库**：`origin/main` 已建立，最新提交 `cd29218`
-- **已完成**：Day 0（`b74dcf4`）、D1（`1db6ec3`）、D2（`89f0e4e`）
-- **进行中**：D3 待笔记
-- **已提交**：7 次
+- **仓库**：`origin/main` 已建立，7 次提交后 D2 收尾
+- **已完成**：Day 0（`b74dcf4`）、D1（`1db6ec3`）、D2（`89f0e4e` + 修正 `739fe72` / `f64dd09` / `36fe31d`）
+- **进行中**：D3 FastAPI 流式与 Run Store（讲义已读完，代码待写）
+- **已提交**：9 次
 
 ### 已完成模块（归档后追加）
 | 模块 | 完成日 | 归档文件 |
@@ -405,3 +405,96 @@ pytest -q                                   # ≥16 passed
 **批改后修正**
 - `739fe72`: streaming 改用只读属性（`client.url` / `headers` / `timeout_s` / `settings`），不再访问私有字段
 - `f64dd09`: 流结束时丢弃未以空行终结的残帧（SSE 规范要求；保留会把「没说完」伪装成「说完了」）
+
+---
+
+### D3 · FastAPI 流式与 Run Store（3 小时 · 待做）
+
+#### 基于哪里改
+- 起点：`app/llm/streaming.py`（`iter_sse_events` 同步版 + `stream_chat`）、`app/llm/client.py`（`LLMClient` 已暴露 `url` / `headers` / `timeout_s`）
+- 今天的关键升级：从「一次 HTTP 请求=一个流」变成「一个 Run 独立于 HTTP 请求」——可订阅、可取消、可查询
+
+#### 任务
+
+**1. 抽出 `SSEDecoder`（30 分钟，重构）**
+```python
+class SSEDecoder:
+    def feed(self, chunk: bytes) -> list[SSEEvent]: ...   # 本块能切出的完整事件
+    def close(self) -> list[SSEEvent]: ...                # 收尾；残帧丢弃，返回 []
+```
+- 把 `iter_sse_events` 里的 decoder + buffer 搬进实例，`iter_sse_events` 变成薄包装（**8 条旧测试一条不少**）
+- 为什么：同步解析器吃不进 `aiter_bytes()`，异步路径必须复用同一套分帧
+
+**2. `app/llm/adapter.py`（50 分钟）**
+```python
+@dataclass
+class ModelEvent:
+    type: str            # text_delta | usage | finish | error
+    text: str = ""
+    usage: dict | None = None
+    finish_reason: str | None = None
+    error: str | None = None
+
+class StreamingModel(Protocol):
+    def stream(self, messages: list[dict], *, max_tokens: int = 512) -> AsyncIterator[ModelEvent]: ...
+
+class DeepSeekStreamAdapter:
+    def __init__(self, client: LLMClient) -> None: ...
+    async def stream(self, messages, *, max_tokens=512) -> AsyncIterator[ModelEvent]: ...
+```
+- `httpx.AsyncClient.stream` + `aiter_bytes()` + `SSEDecoder`，`max_retries=0`（重试权归 Harness，SDK 重试会产生重复事件）
+- **Adapter 只产出内部事件**，不许出现 `"data: "` 或任何 SSE 字符串——装信封是 routes 的活
+- 语义事件三类：`text_delta`（可渲染）/ `usage`（计费）/ `finish`（终态）
+
+**3. `app/runs/store.py`（30 分钟）**
+```python
+class RunStatus(StrEnum): RUNNING / CANCELLING / COMPLETED / CANCELLED / FAILED
+
+@dataclass
+class Run:
+    id: str
+    status: RunStatus
+    events: list[dict]
+    cancel_requested: bool
+
+class RunStore:
+    def create(self) -> Run: ...
+    def append(self, run_id: str, event: dict) -> int: ...      # 返回递增 seq（从 1 开始）
+    def events_after(self, run_id: str, after_seq: int) -> list[dict]: ...
+    def request_cancel(self, run_id: str) -> None: ...
+    def get(self, run_id: str) -> Run | None: ...
+```
+- 只存事实，不做业务判断；`run_id + seq` 是事件的唯一定位（P14）
+- 内存实现即可，写清并发假设（单事件循环 + `asyncio.Lock` 或无需锁的理由）
+
+**4. `app/gateway/routes.py` + `app/main.py`（60 分钟）**
+- `POST /v1/runs` `{"prompt": "..."}` → **202** `{"run_id": ..., "status": "running"}`；`asyncio.create_task` 后台消费 adapter
+- `GET /v1/runs/{id}/events?after_seq=0` → SSE：先补发 `after_seq` 之后的历史，再跟实时；终态后关闭
+- `POST /v1/runs/{id}/cancel` → 202，置取消信号；Loop 每次 append 前检查，之后写 `run.cancelled` 终态
+- `GET /v1/runs/{id}` → 状态查询（Run Store 四能力的第 4 条）
+- `app/main.py`：`app = FastAPI()` 挂路由；`GET /v1/ping` → `{"ok": true}`
+
+**5. `tests/test_runs.py`（30 分钟，至少 3 条）**
+- `test_disconnect_does_not_cancel`：订阅后 0.2s `aclose()`，等 1s 查 `GET /v1/runs/{id}`，状态**不是** cancelled
+- `test_cancel_stops_upstream`：假上游逐帧计数，cancel 后 1s 内停止产出，终态 `cancelled`
+- `test_replay_after_seq`：`after_seq=2` 只补发 seq>2 的事件
+
+#### 不许做什么
+- 不改 `chat()` 同步行为；同步 `stream_chat` 保留（CLI 还在用）
+- adapter 里不许有 SSE 字符串；routes 里不许直接调模型
+- 不做持久化（PG / Redis 是 M9），不引 LangChain 等任何 agent 框架
+- 不用 `StreamingResponse` 包装**同步**生成器（D2 已证伪）
+
+#### 验收（我会真跑）
+```bash
+uvicorn app.main:app --port 8000 &
+curl -s -XPOST localhost:8000/v1/runs -H 'content-type: application/json' -d '{"prompt":"讲个笑话"}'   # 202 + run_id
+curl -N "localhost:8000/v1/runs/<id>/events"        # 逐帧 text.delta，末尾 run.completed
+curl -s "localhost:8000/v1/runs/<id>"               # status=completed
+curl -XPOST "localhost:8000/v1/runs/<id>/cancel"    # 202；events 里出现 run.cancelled
+pytest -q                                           # ≥21 passed（18 旧 + 3 新）
+```
+- [ ] 断开 events 连接后，`GET /v1/runs/{id}` 不显示 cancelled（任务继续跑）
+- [ ] cancel 后假上游在 1s 内停止产出（打印计数值）
+- [ ] `after_seq=2` 补发不重复、不遗漏
+- [ ] 18 条旧测试一条不少

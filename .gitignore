@@ -13,3 +13,5 @@ __pycache__/
 exp/output/
 *.log
 .DS_Store
+.vscode/
+settings.json
