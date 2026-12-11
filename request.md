@@ -524,3 +524,4 @@ pytest -q                                           # ≥21 passed（18 旧 + 3 
 - 边界：未知 run → 404（events/状态/cancel 三处）；空 prompt → 422
 
 **提交**：`27b6e82 feat(gateway): Run Store 与四接口（D3）`
+**批改后修正**：`d65e989` — `app/runs`、`app/gateway` 补空 `__init__.py`（不再依赖命名空间包）；`_drive` 注明协作式取消的延迟上界 = 上游下一帧间隔
