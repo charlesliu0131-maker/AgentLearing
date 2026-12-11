@@ -426,6 +426,7 @@ class SSEDecoder:
 - 为什么：同步解析器吃不进 `aiter_bytes()`，异步路径必须复用同一套分帧
 
 **2. `app/llm/adapter.py`（50 分钟）**
+
 ```python
 @dataclass
 class ModelEvent:
@@ -447,6 +448,7 @@ class DeepSeekStreamAdapter:
 - 语义事件三类：`text_delta`（可渲染）/ `usage`（计费）/ `finish`（终态）
 
 **3. `app/runs/store.py`（30 分钟）**
+
 ```python
 class RunStatus(StrEnum): RUNNING / CANCELLING / COMPLETED / CANCELLED / FAILED
 
@@ -468,6 +470,7 @@ class RunStore:
 - 内存实现即可，写清并发假设（单事件循环 + `asyncio.Lock` 或无需锁的理由）
 
 **4. `app/gateway/routes.py` + `app/main.py`（60 分钟）**
+
 - `POST /v1/runs` `{"prompt": "..."}` → **202** `{"run_id": ..., "status": "running"}`；`asyncio.create_task` 后台消费 adapter
 - `GET /v1/runs/{id}/events?after_seq=0` → SSE：先补发 `after_seq` 之后的历史，再跟实时；终态后关闭
 - `POST /v1/runs/{id}/cancel` → 202，置取消信号；Loop 每次 append 前检查，之后写 `run.cancelled` 终态
@@ -475,6 +478,7 @@ class RunStore:
 - `app/main.py`：`app = FastAPI()` 挂路由；`GET /v1/ping` → `{"ok": true}`
 
 **5. `tests/test_runs.py`（30 分钟，至少 3 条）**
+
 - `test_disconnect_does_not_cancel`：订阅后 0.2s `aclose()`，等 1s 查 `GET /v1/runs/{id}`，状态**不是** cancelled
 - `test_cancel_stops_upstream`：假上游逐帧计数，cancel 后 1s 内停止产出，终态 `cancelled`
 - `test_replay_after_seq`：`after_seq=2` 只补发 seq>2 的事件

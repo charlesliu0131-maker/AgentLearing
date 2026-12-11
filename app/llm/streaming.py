@@ -19,31 +19,64 @@ class SSEEvent:
     retry: int | None
 
 
-def iter_sse_events(chunks: Iterable[bytes]) -> Iterator[SSEEvent]:
-    """按空行切帧，返回解析后的 SSE 事件；`[DONE]` 终止迭代。
+class SSEDecoder:
+    """增量 SSE 分帧器。
 
-    使用增量解码器，UTF-8 多字节字符被切在 chunk 边界时也能正确还原。
+    把字节块喂给 `feed`，拿回本次能切出的完整事件；同一套逻辑可被同步
+    `iter_bytes()` 和异步 `aiter_bytes()` 复用。
     """
-    decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
-    buffer = ""
 
-    for chunk in chunks:
+    def __init__(self) -> None:
+        self._decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
+        self._buffer = ""
+        self._done = False
+
+    @property
+    def done(self) -> bool:
+        """是否已遇到 `[DONE]`。"""
+        return self._done
+
+    def feed(self, chunk: bytes) -> list[SSEEvent]:
+        """喂一块字节，返回本块能切出的完整事件（`[DONE]` 不返回）。"""
+        if self._done:
+            return []
+
         # 整段做 CRLF 归一化：chunk 恰好切在 "\r" 与 "\n" 之间时也能拼回。
-        buffer = (buffer + decoder.decode(chunk)).replace("\r\n", "\n")
+        self._buffer = (
+            self._buffer + self._decoder.decode(chunk)
+        ).replace("\r\n", "\n")
 
+        events: list[SSEEvent] = []
         while True:
-            idx = buffer.find("\n\n")
+            idx = self._buffer.find("\n\n")
             if idx < 0:
                 break
-            frame, buffer = buffer[:idx], buffer[idx + 2:]
+            frame, self._buffer = self._buffer[:idx], self._buffer[idx + 2:]
             event = _parse_frame(frame)
             if event is None:
                 continue
             if event.data.strip() == "[DONE]":
-                return
-            yield event
+                self._done = True
+                self._buffer = ""
+                break
+            events.append(event)
+        return events
 
-    # 流结束：buffer 里若有未以空行终结的残帧，直接丢弃，不解析。
+    def close(self) -> list[SSEEvent]:
+        """收尾：未以空行终结的残帧直接丢弃，返回 []。"""
+        self._buffer = ""
+        self._done = True
+        return []
+
+
+def iter_sse_events(chunks: Iterable[bytes]) -> Iterator[SSEEvent]:
+    """按空行切帧，返回解析后的 SSE 事件；`[DONE]` 终止迭代。"""
+    decoder = SSEDecoder()
+    for chunk in chunks:
+        yield from decoder.feed(chunk)
+        if decoder.done:
+            return
+    yield from decoder.close()
 
 
 def _parse_frame(frame: str) -> SSEEvent | None:
