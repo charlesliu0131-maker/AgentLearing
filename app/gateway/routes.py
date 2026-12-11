@@ -88,7 +88,14 @@ def _terminal(run_id: str, status: RunStatus, event: dict) -> None:
 
 
 async def _drive(run_id: str, prompt: str) -> None:
-    """后台消费 adapter，把 ModelEvent 翻译成 Run 事件并落终态。"""
+    """后台消费 adapter，把 ModelEvent 翻译成 Run 事件并落终态。
+
+    取消是**协作式**的：`_emit` 只在下一帧到达（或流结束）时检查
+    `cancel_requested`。所以 POST /cancel → 真正停机的延迟上界 =
+    上游下一帧的到达间隔；模型卡住不出帧时没有确定上界（讲义 P29
+    的固有取舍）。需要硬上界就得改用强制 Task.cancel 并接受中断点
+    不确定、副作用未保存的代价。
+    """
     messages = [{"role": "user", "content": prompt}]
     try:
         async for event in _get_model().stream(messages):
