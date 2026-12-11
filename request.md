@@ -105,8 +105,9 @@ Coding/
 
 - **仓库**：`origin/main` 已建立，7 次提交后 D2 收尾
 - **已完成**：Day 0（`b74dcf4`）、D1（`1db6ec3`）、D2（`89f0e4e` + 修正 `739fe72` / `f64dd09` / `36fe31d`）
-- **进行中**：D3 FastAPI 流式与 Run Store（讲义已读完，代码待写）
-- **已提交**：9 次
+- **已完成**：D3 FastAPI 流式与 Run Store（`27b6e82`，21 passed）
+- **进行中**：D4 取消收尾 + Prompt 行为契约
+- **已提交**：10 次
 
 ### 已完成模块（归档后追加）
 | 模块 | 完成日 | 归档文件 |
@@ -408,7 +409,7 @@ pytest -q                                   # ≥16 passed
 
 ---
 
-### D3 · FastAPI 流式与 Run Store（3 小时 · 待做）
+### D3 · FastAPI 流式与 Run Store（3 小时 · 已完成）
 
 #### 基于哪里改
 - 起点：`app/llm/streaming.py`（`iter_sse_events` 同步版 + `stream_chat`）、`app/llm/client.py`（`LLMClient` 已暴露 `url` / `headers` / `timeout_s`）
@@ -502,3 +503,24 @@ pytest -q                                           # ≥21 passed（18 旧 + 3 
 - [ ] cancel 后假上游在 1s 内停止产出（打印计数值）
 - [ ] `after_seq=2` 补发不重复、不遗漏
 - [ ] 18 条旧测试一条不少
+
+#### D3 完成记录 · 2026-12-11
+
+今日实现 FastAPI 流式网关与 Run Store（任务状态与 HTTP 请求解耦）。
+
+- 定义 `SSEDecoder.feed()` / `.close()`：把增量解码器与 buffer 收进实例，同步与异步共用；`iter_sse_events` 变为薄包装（8 条旧测试不变）。
+- 定义 `ModelEvent` + `StreamingModel` Protocol + `DeepSeekStreamAdapter.stream()`：Adapter 只产出内部事件（text_delta / usage / finish / error），关闭 SDK 重试，不产任何 SSE 字符串。
+- 定义 `RunStore.create / append / events_after / request_cancel / get`：事件带 `seq`（从 1 递增），单事件循环下无锁；只存事实，不做业务判断。
+- 定义四个接口：`POST /v1/runs`（202）· `GET /v1/runs/{id}/events?after_seq=`（补发+实时）· `POST /v1/runs/{id}/cancel`（202）· `GET /v1/runs/{id}`。
+- 修改 `main.py`：挂载 router，保留 `/v1/ping`。
+
+**验证（真跑，非单测）**
+- `pytest -q` → **21 passed**（18 旧 + 3 新）
+- 正常跑完：32 帧 / 0.53s，seq 1..32 连续，收到 usage `{prompt: 9, completion: 30}`，终态 `completed`
+- 断开保活：收到 2 帧后断开，断开瞬间 `running`，2s 后 `completed`（任务未被杀）
+- 取消真停：取消前 `running` → `cancelling`；0.01s 到 `cancelled`；事件 93 帧 vs 不取消的 514 帧（上游确实被中断）
+- 幂等：对已 `completed` 的 run 再 cancel，状态保持 `completed`
+- 重放：`after_seq=3` 补发 29 帧、首帧 seq=4、无重无漏
+- 边界：未知 run → 404（events/状态/cancel 三处）；空 prompt → 422
+
+**提交**：`27b6e82 feat(gateway): Run Store 与四接口（D3）`
