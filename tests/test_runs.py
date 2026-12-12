@@ -38,6 +38,15 @@ class StubModel:
             self.closed = True
 
 
+class StalledModel:
+    """既不出帧也不断开：stream() 永远停在下一次等待上。"""
+
+    async def stream(self, messages, *, max_tokens: int = 512):
+        while True:
+            await asyncio.sleep(0.05)
+        yield  # 不可达，只为把函数变成异步生成器
+
+
 @pytest.fixture(autouse=True)
 def gateway_state(monkeypatch):
     """每个用例独立 store / notifier / task 集合，避免模块级单例串味。"""
@@ -113,6 +122,28 @@ def test_cancel_stops_upstream(monkeypatch):
     assert stopped_at <= started + 2  # 最多一帧在途
     assert later == stopped_at  # 之后不再产出
     assert body["status"] == "cancelled"
+
+
+def test_cancel_with_stalled_upstream(monkeypatch):
+    stub = StalledModel()  # 上游卡住：不产帧、也不结束
+    monkeypatch.setattr(routes, "_model", stub)
+
+    async def scenario():
+        run_id = await _create()
+        await asyncio.sleep(0.2)
+
+        resp = await routes.cancel_run(run_id)
+        assert resp["status"] == "cancelling"
+
+        await asyncio.sleep(1.5)
+        body = await routes.get_run(run_id)
+        events = routes._store.events_after(run_id, 0)
+        return body, events
+
+    body, events = asyncio.run(scenario())
+
+    assert body["status"] == "cancelling"
+    assert not any(event["type"] == "run.cancelled" for event in events)
 
 
 def test_replay_after_seq(monkeypatch):
