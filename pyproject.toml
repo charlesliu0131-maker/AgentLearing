@@ -1,0 +1,15 @@
+[project]
+name = "agent-learning"
+version = "0.1.0"
+requires-python = ">=3.12"
+dependencies = [
+    "fastapi>=0.165.2",
+    "httpx>=0.29.0",
+    "pydantic-settings>=2.16.4",
+    "pytest>=9.2.0",
+    "uvicorn>=0.55.0",
+]
+
+[tool.pytest.ini_options]
+# 不设 pythonpath：共享环境下一跑 pytest 会把 Coding/ 根（旧 D0–D6 的 app/）塞进 sys.path，
+# 和当天 CHx-Dyy/app/ 抢 import。统一用 `python -m pytest`（cwd 自动进 sys.path[0]）。
