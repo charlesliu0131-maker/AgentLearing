@@ -114,3 +114,22 @@ grep -rn "sk-" CH1-D01/app CH1-D01/exp CH1-D01/tests          # 应无输出
 - [ ] `tests/` 覆盖当天全量（本天全部模块），全 mock，不发起真实调用
 - [ ] `内容更新.md` 三段齐全
 - [ ] 结构符合工程实际：`app/config.py` + `app/llm/{client,errors}.py`，不把全部堆一个文件
+
+#### 完成记录 · 2026-12-18
+（目录：`Coding/CH1-D01/`）
+
+今日实现 D01 同步 LLM 调用底座（配置 / 统一调用入口 / 失败分类与退避 / 参数与失败实验）。
+
+- 定义 `app/config.py::Settings`：pydantic-settings 绝对路径读 `Coding/.env`（`parents[2]`）；缺 key 在构造期 ValidationError；`__repr__` / `__str__` / `redacted()` 三处脱敏。
+- 定义 `app/llm/client.py::LLMClient.chat()` → `ChatResult(text, prompt_tokens, completion_tokens, finish_reason, model, latency_ms)`：httpx 直连 `/chat/completions`；非 2xx → `LLMHTTPError(status_code, body[:500], retry_after)`；结构异常 → `ResponseParseError`；`transport=` 可注入 MockTransport；`extra_body` 透传（默认 None）；**本层不重试**。
+- 定义 `app/llm/errors.py::classify()` → `(Decision retry/fallback/give_up, reason)`；`backoff_seconds(attempt) = min(8, 0.5*2**attempt) + U(0, 0.2)`。
+- 新增 `exp/01_params.py`、`exp/02_failures.py`、`tests/{test_config,test_client,test_errors}.py`（25 条）、`内容更新.md`。
+
+**验证（真跑）**
+- `cd CH1-D01 && ../.venv/bin/python -m pytest -q` → **25 passed**
+- exp/01：temp 0.0 两次相同=是；0.2 / 1.0=否；`max_tokens=16` → `finish_reason=length`（completion_tokens=16）
+- exp/02：真·坏 key → 401 give_up；真·不存在模型 → 400 give_up；mock 429 → retry（Retry-After='2'）；mock ConnectTimeout → retry
+- 实测发现：`deepseek-flash` 默认思考，小 `max_tokens` 会被 `reasoning_tokens` 占满（`content=""`）→ 传 `thinking=disabled` 后 60/16 预算才作用于答案
+
+**内容更新**：`Coding/CH1-D01/内容更新.md` 已写
+**提交**：`acae2fd feat(ch1-d01): 配置、统一 LLM 调用入口、失败分类与退避、参数实验`
