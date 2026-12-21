@@ -133,3 +133,109 @@ grep -rn "sk-" CH1-D01/app CH1-D01/exp CH1-D01/tests          # 应无输出
 
 **内容更新**：`Coding/CH1-D01/内容更新.md` 已写
 **提交**：`acae2fd feat(ch1-d01): 配置、统一 LLM 调用入口、失败分类与退避、参数实验`
+
+---
+
+### D02（CH1-D02）· SSE 与低延迟转发（约 3 小时 · 待做）
+
+#### 基于哪里改
+- 目录：`Coding/CH1-D02/`；新建后把 `CH1-D01` 的 `app/`、`tests/`、`exp/` **整目录复制**进来（含旧测试 25 条，D02 全量测试 = 旧 25 + 新增）
+- 基线：复用 `CH1-D01/app/llm/{client,errors}.py` 与 `app/config.py`（现状一句话：`LLMClient.chat()` 同步非流式调用，只拿完整结果）
+- 依赖/虚拟环境：共享 `Coding/.venv`，不复制
+- 依据：`学习笔记/CH1_D2-SSE与低延迟转发.md`（PPT 1-3 的 P9–P18、P22）
+
+#### 任务
+
+**1. `app/llm/events.py`（30 分钟）——RunEvent 协议（P14）**
+```python
+EventType = Literal["run.started", "text.delta", "tool.started", "tool.completed",
+                    "run.retrying", "run.completed", "run.failed", "run.cancelled"]
+
+class RunEvent(BaseModel):
+    schema_version: Literal["1"] = "1"
+    run_id: str
+    seq: int = Field(ge=0)
+    type: EventType
+    created_at: datetime
+    data: dict[str, Any] = Field(default_factory=dict)
+
+def make_event(run_id: str, seq: int, type: EventType, data: dict | None = None) -> RunEvent: ...
+```
+- `schema_version` 强制 `"1"`：未知 type 由消费端忽略或降级，**不崩溃**
+
+**2. `app/llm/sse.py`（30 分钟）——编码器纯函数（P15）**
+```python
+def encode_sse(event: RunEvent) -> bytes      # id: {seq}\nevent: {type}\ndata: {json}\n\n
+def encode_heartbeat() -> bytes               # b": heartbeat\n\n"
+```
+- `ensure_ascii=False`；`data` 单行 JSON；两个函数必须是**纯函数**（无 IO、无时钟）
+
+**3. `app/llm/streaming.py`（40 分钟）——SSEDecoder 状态机（P9/P10）**
+```python
+@dataclass(frozen=True)
+class SSEEvent:
+    seq: int | None    # 来自 id: 行
+    event: str         # 来自 event: 行
+    data: str          # 多行 data 按 \n 拼接
+
+class SSEDecoder:
+    def feed(self, raw: bytes) -> list[SSEEvent]: ...
+    def close(self) -> int: ...   # 返回被丢弃的残帧行数
+```
+- **UTF-8 增量解码**（增量 decoder 或 bytes 缓冲），任意字节切分都能恢复（TC06）
+- 空行分帧；`:` 开头 = 心跳注释行 → **不产生事件、不占 seq**；流结束缓冲非空 → **丢弃残帧并计数**，不补空行硬解
+
+**4. `app/llm/adapter.py`（45 分钟）——归一化（P17/P18）**
+```python
+@dataclass(frozen=True)
+class ModelStreamEvent:
+    type: str                    # text_delta | usage | finish | error
+    text: str = ""
+    usage: dict | None = None
+    finish_reason: str | None = None
+    error: str | None = None
+
+class StreamingModel(Protocol):
+    def stream(self, messages, *, max_tokens: int = 512) -> AsyncIterator[ModelStreamEvent]: ...
+
+class DeepSeekStreamAdapter:
+    def __init__(self, settings: Settings, *, transport=None): ...
+    def stream(self, messages, *, max_tokens: int = 512, extra_body: dict | None = None) -> AsyncIterator[ModelStreamEvent]: ...
+```
+- `httpx.AsyncClient.stream` 手动解析 SSE（不用 openai SDK；httpx 无隐式重试，天然满足 P16 的 `max_retries=0`）
+- **4 类边界**（P17）：chunk 无 `choices`（usage-only）→ `usage` 事件；`delta.content` None/空 → 不产 `text.delta`；`finish_reason` → `finish` 事件（原样带出）；行不是合法 JSON → `error` 事件（**不崩、不断流**）
+- 换模型只加 Adapter 类，下游不动（CP-12）
+
+**5. `exp/03_vendor_stream.py`（20 分钟，真跑）**
+- 真跑一次流式（`thinking=disabled`），统计：总 chunk 数、text.delta 数、空 content chunk 数、usage-only chunk 数、`finish_reason`、**TTFT（首个非空 text.delta）** 与总耗时
+- 打印前 5 帧原始 data（截断到 120 字）
+- 结论 2 行写进脚本末尾注释
+
+**6. `tests/`（40 分钟）**
+- 新增 `test_sse.py`：**TC01–TC06 全覆盖**（中文往返 / 换行转义 / 引号反斜杠 / 空 delta 不占 seq / >64KB 大 payload / **任意 1 字节切分都能恢复**）+ 心跳不产事件不占 seq + 残帧丢弃计数
+- 新增 `test_adapter.py`：MockTransport 假 SSE 流 → 正常 delta / 无 choices / content None / finish_reason=length / usage chunk / 非 JSON 行，各断言 `ModelStreamEvent`
+- **旧 25 条原样保留继续跑**（复制进来的 test_config / test_client / test_errors）
+
+**7. `内容更新.md`（10 分钟）**
+- 按 `Knowledge/05` 模板写：今日新增功能 / 如何实现（含「相对上一天：复制了哪些文件」）/ 验证
+
+#### 不许做什么
+- decoder / encoder 里做任何业务解释（协议层只管编解码）
+- 把供应商 chunk 的原始字段（`id`/`object`/`created`）透传进 `RunEvent`（Adapter 边界）
+- 在 adapter 里重试 / 重连 / sleep（D4/D6 的事）
+- 修改 `CH1-D01/` 的任何文件（复制后只改 CH1-D02 内的副本）
+- 引 websockets / openai SDK
+- 在 `CH1-D02/` 建 `pyproject.toml` / `.venv`
+
+#### 验收（我会真跑）
+```bash
+cd Coding/CH1-D02 && ../.venv/bin/python -m pytest -q        # ≥33 passed（旧25 + 新增）
+../.venv/bin/python exp/03_vendor_stream.py                  # 真跑统计表 + TTFT
+ls CH1-D02/内容更新.md                                        # 存在
+grep -rn "sk-" CH1-D02/app CH1-D02/exp CH1-D02/tests          # 应无输出
+```
+- [ ] TC01–TC06 全过（尤其任意字节切分）
+- [ ] 心跳不产生业务事件、不占 seq；残帧丢弃有计数
+- [ ] Adapter 4 类边界各有测试，`finish_reason` 原样带出
+- [ ] 旧 25 条测试全部保留且通过（当天全量）
+- [ ] `内容更新.md` 三段齐全；结构符合工程实际（events/sse/streaming/adapter 各司其职，不堆一个文件）
