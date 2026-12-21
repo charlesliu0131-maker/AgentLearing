@@ -295,7 +295,7 @@ class RunStore:
     def get(self, run_id) -> Run                          # 未知 run_id 抛 KeyError
     async def wait_notify(self, run_id) -> None           # 有新事件/状态变化时返回
 ```
-- `seq` **从 0 起**（与 D02 `RunEvent` 的 `ge=0` 对齐）；`append` 负责分配 `seq = 当前最大 + 1`
+- `seq` **从 1 起**（与 D02 `RunEvent` 的 `ge=1` 对齐，2026-12-20 定版；`0` 是客户端「尚未收到任何事件」的初始游标）；`append` 负责分配 `seq = 当前最大 + 1`
 - **append 加 `asyncio.Lock`**（并发写不重号）；通知用 `asyncio.Event` 闹钟（可覆盖），**不是单槽 Queue、不是 sleep 轮询**
 - 内存实现即可，但方法形状要与存储解耦（P19：先内存打通协议）
 
