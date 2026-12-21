@@ -239,3 +239,23 @@ grep -rn "sk-" CH1-D02/app CH1-D02/exp CH1-D02/tests          # 应无输出
 - [ ] Adapter 4 类边界各有测试，`finish_reason` 原样带出
 - [ ] 旧 25 条测试全部保留且通过（当天全量）
 - [ ] `内容更新.md` 三段齐全；结构符合工程实际（events/sse/streaming/adapter 各司其职，不堆一个文件）
+
+#### 完成记录 · 2026-12-20
+（目录：`Coding/CH1-D02/`；基线 = 复制 `CH1-D01` 的 `app/` `tests/` `exp/`）
+
+今日实现 D02 流式协议层四件套（RunEvent 协议 / SSE 编码 / SSE 解码状态机 / 供应商流式 Adapter）。
+
+- 定义 `app/llm/events.py`：`RunEvent(BaseModel)`（`schema_version` 锁 `"1"`、`seq ≥ 0`、`EventType` 八值 Literal、`data` dict）+ `make_event()` 统一生产入口（UTC 时间戳）。
+- 定义 `app/llm/sse.py`：`encode_sse(event)` / `encode_heartbeat()` 纯函数——`data` 单行 JSON（`ensure_ascii=False`），心跳为注释帧 `b": heartbeat\n\n"`，不占 seq。
+- 定义 `app/llm/streaming.py::SSEDecoder`：增量 UTF-8 解码（多字节字符跨 feed 拼回）、空行分帧（兼容 CRLF / 混合换行）、心跳不产事件、多行 `data:` 拼接、**残帧丢弃并按行计数**；`feed()` 增量扫描（O(新增字节+产出帧)，不整缓冲重扫）。
+- 定义 `app/llm/adapter.py`：`ModelStreamEvent`（text_delta/usage/finish/error 四类）+ `StreamingModel` Protocol + `DeepSeekStreamAdapter`（`httpx.AsyncClient.stream` 手动解析，`normalize_vendor_frame` 纯函数覆盖 P17 四类边界；坏 JSON 只转 error 事件不断流）。
+- 新增 `exp/03_vendor_stream.py`（真跑统计）、`tests/test_sse.py`（12 个）、`tests/test_adapter.py`（10 个）；旧 25 条原样保留。
+
+**验证（真跑）**
+- `cd CH1-D02 && ../.venv/bin/python -m pytest -q` → **52 passed**（旧 25 + 新 27）
+- TC01–TC06 全过：中文+emoji 往返、载荷换行/引号/反斜杠转义、空 delta 不占 seq、>64KB 单事件、**逐字节切分与 2/3/7/13/64/4096 字节块均完整恢复**
+- exp/03（真实 DeepSeek SSE）：111 帧 / 108 个非空 text.delta / 2 空帧 / [DONE]×1 / 0 残帧；**TTFT 390ms，总耗时 1142.9ms**；usage 账单原样记录（`prompt_cache_miss_tokens=51`）
+- **实测发现**：DeepSeek 的 usage **不是独立 usage-only 帧**，而是与 `finish_reason` 同帧（`choices` 仍在）；Adapter 在同一帧产出 `finish + usage` 两个事件，PPT P17 的「usage-only 帧」场景由 `choices=[]` 测试覆盖
+
+**内容更新**：`Coding/CH1-D02/内容更新.md` 已写
+**提交**：`1446f7a feat(ch1-d02): RunEvent 协议、SSE 编解码、流式 Adapter 与协议测试`
