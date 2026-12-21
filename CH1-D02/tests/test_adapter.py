@@ -19,6 +19,7 @@ from app.llm.adapter import (
     ModelStreamEvent,
     normalize_vendor_frame,
 )
+from app.llm.client import LLMHTTPError
 
 # 仅用于构造 Settings 的假 key；不含真实密钥前缀，满足提交 grep 扫描。
 FAKE_KEY = "unit-test-fake-key-d02"
@@ -43,25 +44,27 @@ def _vendor_bytes(frames: list) -> bytes:
     return b"".join(parts)
 
 
-async def _collect(body: bytes, *, status: int = 200, split: int | None = None):
+async def _collect(body: bytes, *, status: int = 200, split: int | None = None,
+                   handler=None):
     """通过 MockTransport 跑完整 adapter.stream，收集全部归一化事件。"""
 
-    def handler(request: httpx.Request) -> httpx.Response:
-        if split is None:
-            content: object = body
-        else:
-            # 用异步字节生成器模拟网络上的任意小块到达（拆包）。
-            async def content() :
-                for i in range(0, len(body), split):
-                    await asyncio.sleep(0)
-                    yield body[i : i + split]
+    if handler is None:
+        def handler(request: httpx.Request) -> httpx.Response:
+            if split is None:
+                content: object = body
+            else:
+                # 用异步字节生成器模拟网络上的任意小块到达（拆包）。
+                async def content():
+                    for i in range(0, len(body), split):
+                        await asyncio.sleep(0)
+                        yield body[i : i + split]
 
-            content = content()
-        return httpx.Response(
-            status,
-            content=content,  # type: ignore[arg-type]
-            headers={"content-type": "text/event-stream"},
-        )
+                content = content()
+            return httpx.Response(
+                status,
+                content=content,  # type: ignore[arg-type]
+                headers={"content-type": "text/event-stream"},
+            )
 
     adapter = DeepSeekStreamAdapter(_settings(), transport=httpx.MockTransport(handler))
     return [
@@ -182,13 +185,30 @@ def test_invalid_json_line_emits_error_and_stream_continues():
     assert any(e.type == "finish" and e.finish_reason == "stop" for e in events)
 
 
-def test_http_error_status_becomes_error_event():
+def test_http_error_raises_llm_http_error_like_sync_client():
+    """流式错误形态与同步 client 统一：非 2xx 抛 LLMHTTPError（含 Retry-After）。"""
     body = json.dumps({"error": {"message": "Authentication Fails"}}, ensure_ascii=False)
-    events = _run(body.encode("utf-8"), status=401)
-    assert len(events) == 1
-    assert events[0].type == "error"
-    assert "401" in (events[0].error or "")
-    assert "Authentication Fails" in (events[0].error or "")
+
+    with pytest.raises(LLMHTTPError) as exc_info:
+        _run(body.encode("utf-8"), status=401)
+
+    assert exc_info.value.status_code == 401
+    assert "Authentication Fails" in exc_info.value.body
+    assert exc_info.value.retry_after is None
+
+
+def test_http_error_429_carries_retry_after():
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            429,
+            json={"error": {"message": "rate limited"}},
+            headers={"Retry-After": "2"},
+        )
+
+    with pytest.raises(LLMHTTPError) as exc_info:
+        _run(b"unused", status=429, handler=handler)
+
+    assert exc_info.value.retry_after == "2"
 
 
 def test_byte_split_through_full_adapter_pipeline():

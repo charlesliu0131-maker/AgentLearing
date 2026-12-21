@@ -8,8 +8,9 @@ Web 转发，下游不直接依赖任何厂商的原始 chunk 字段。
 
 - ``schema_version`` 锁死字面量 ``"1"``：协议演进时，老消费端遇到未知
   ``type`` / 更高版本应忽略或降级，而不是让进程崩溃；
-- ``seq`` 从 0 开始且 ``Field(ge=0)``：它是单条 run 内的稳定位置，SSE 的
-  ``id:`` 行与断线重连的 ``Last-Event-ID`` 都以它为准；
+- ``seq`` **从 1 开始**且 ``Field(ge=1)``（2026-12-20 定版；Last-Event-ID /
+  ``after_seq`` 语义：客户端带已收到的最大 seq，服务端补发 ``seq > after_seq``）：
+  它是单条 run 内的稳定位置，SSE 的 ``id:`` 行与断线重连都以它为准；
 - ``created_at`` 只在 :func:`make_event` 生产侧打 UTC 时间戳，数据模型本身
   不主动调时钟，便于测试构造固定时间。
 """
@@ -39,7 +40,7 @@ class RunEvent(BaseModel):
 
     schema_version: Literal["1"] = "1"
     run_id: str
-    seq: int = Field(ge=0)
+    seq: int = Field(ge=1)  # 从 1 起；0 表示「还没有收到任何事件」的初始游标
     type: EventType
     created_at: datetime
     data: dict[str, Any] = Field(default_factory=dict)

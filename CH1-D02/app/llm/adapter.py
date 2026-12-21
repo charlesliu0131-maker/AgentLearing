@@ -10,6 +10,15 @@
 供应商原始字段（``id`` / ``object`` / ``created`` / ``system_fingerprint`` 等）
 **不**穿过本边界，上层只看得到 ``type/text/usage/finish_reason/error``。
 
+错误形态与非流式 ``LLMClient.chat()`` **统一**（2026-12-20 定版）：
+
+- 非 2xx → 抛 :class:`~app.llm.client.LLMHTTPError`（含 ``status_code`` /
+  ``body[:500]`` / ``Retry-After``），与同步 client 同一种异常；
+- 传输层异常（``httpx.TimeoutException`` / ``ConnectError`` 等）**原样传播**，
+  交给 :func:`app.llm.errors.classify` 分类；
+- 只有「HTTP 200 但某一帧 data 不是合法 JSON」这种**流内坏帧**仍以 ``error``
+  事件带外报告（坏帧不该中断整条流，后续好帧继续）。
+
 纪律：
 
 - 用 ``httpx.AsyncClient.stream`` 手动解析 SSE，**不引 openai SDK**；
@@ -29,6 +38,7 @@ from typing import Protocol
 import httpx
 
 from app.config import Settings
+from app.llm.client import LLMHTTPError
 from app.llm.streaming import SSEDecoder
 
 
@@ -79,6 +89,9 @@ def normalize_vendor_frame(data: str) -> list[ModelStreamEvent]:
        ``stop`` / ``length`` 都不改写；
     4. ``data`` 不是合法 JSON -> 产出一个 ``error`` 事件，**不抛异常**，
        调用方继续消费后续帧（不崩、不断流）。
+
+    非 2xx 与传输层错误**不**在此归一：直接抛 ``LLMHTTPError`` / 传播 httpx
+    异常，与 ``LLMClient.chat()`` 的错误形态统一（见模块 docstring）。
 
     另外 ``data == "[DONE]"`` 是供应商终止标记：finish 事件已由结束帧给出，
     因此 ``[DONE]`` 本身不产事件。
@@ -190,39 +203,33 @@ class DeepSeekStreamAdapter:
             payload.update(extra_body)
 
         decoder = SSEDecoder()
-        try:
-            # 每次调用一个短生命周期 AsyncClient；注入 transport 时请求被 Mock 截获。
-            async with httpx.AsyncClient(
-                timeout=self._settings.timeout_s,
-                transport=self._transport,
-            ) as client:
-                async with client.stream(
-                    "POST",
-                    self._url,
-                    headers=self._headers,
-                    json=payload,
-                ) as response:
-                    # 流式响应也要先处理非 2xx：读完整错误体后归一为 error 事件。
-                    if not (200 <= response.status_code < 300):
-                        body = (await response.aread()).decode("utf-8", "replace")
-                        yield ModelStreamEvent(
-                            type="error",
-                            error=f"HTTP {response.status_code}: {body[:200]}",
-                        )
-                        return
+        # 每次调用一个短生命周期 AsyncClient；注入 transport 时请求被 Mock 截获。
+        async with httpx.AsyncClient(
+            timeout=self._settings.timeout_s,
+            transport=self._transport,
+        ) as client:
+            async with client.stream(
+                "POST",
+                self._url,
+                headers=self._headers,
+                json=payload,
+            ) as response:
+                # 流式响应同样先处理非 2xx：读完整错误体后抛 LLMHTTPError，
+                # 与 LLMClient.chat() 的错误形态统一（classify 可直接消费）。
+                if not (200 <= response.status_code < 300):
+                    body = (await response.aread()).decode("utf-8", "replace")
+                    raise LLMHTTPError(
+                        response.status_code,
+                        body[:500],
+                        retry_after=response.headers.get("Retry-After"),
+                    )
 
-                    # aiter_bytes 给出的是任意网络块（拆包/粘包），必须经
-                    # SSEDecoder 成帧后再做 JSON 归一化。
-                    async for raw_chunk in response.aiter_bytes():
-                        for frame in decoder.feed(raw_chunk):
-                            for event in normalize_vendor_frame(frame.data):
-                                yield event
-        except httpx.HTTPError as exc:
-            # 传输层故障（连接失败 / 读超时 / 流中途断开）归一为单个 error 事件。
-            # 注意：这里刻意不重试、不重连、不 sleep；GeneratorExit（消费方提前
-            # 关闭）属于 BaseException，不会被 httpx.HTTPError 捕获，资源仍由
-            # async with 正常释放。
-            yield ModelStreamEvent(
-                type="error",
-                error=f"{type(exc).__name__}: {str(exc)[:200]}",
-            )
+                # aiter_bytes 给出的是任意网络块（拆包/粘包），必须经
+                # SSEDecoder 成帧后再做 JSON 归一化。
+                async for raw_chunk in response.aiter_bytes():
+                    for frame in decoder.feed(raw_chunk):
+                        for event in normalize_vendor_frame(frame.data):
+                            yield event
+        # 传输层异常（连接失败 / 读超时 / 流中途断开）不做任何捕获：
+        # httpx.HTTPError 原样传播给消费方，与同步 client 的错误形态一致。
+        # GeneratorExit（消费方提前关闭）属于 BaseException，async with 正常释放。

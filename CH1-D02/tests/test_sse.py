@@ -35,7 +35,7 @@ def _decode_all(raw: bytes, chunk_size: int | None = None) -> list[SSEEvent]:
 
 def test_tc01_chinese_unicode_roundtrip():
     # 含中文 + 4 字节 emoji，验证 UTF-8 往返不丢字。
-    event = make_event("run-tc01", 0, "text.delta", {"delta": "你好，西湖！🌊"})
+    event = make_event("run-tc01", 1, "text.delta", {"delta": "你好，西湖！🌊"})
     raw = encode_sse(event)
 
     # 编码器直接输出 UTF-8 中文，而不是 \uXXXX 转义。
@@ -43,7 +43,7 @@ def test_tc01_chinese_unicode_roundtrip():
 
     frames = _decode_all(raw)
     assert len(frames) == 1
-    assert frames[0].seq == 0
+    assert frames[0].seq == 1
     assert frames[0].event == "text.delta"
     assert json.loads(frames[0].data) == {"delta": "你好，西湖！🌊"}
 
@@ -96,7 +96,7 @@ def test_tc04_empty_delta_does_not_consume_seq():
     空 delta（"" / None）直接跳过；心跳是注释帧，同样不占业务 seq。
     """
     run_id = "run-tc04"
-    seq = 0
+    seq = 1  # seq 从 1 起（0 是客户端「尚未收到任何事件」的初始游标）
     wire = b""
     for delta in ["你", "", "好", None]:
         if delta is None or delta == "":
@@ -110,13 +110,13 @@ def test_tc04_empty_delta_does_not_consume_seq():
 
     # 整包解码：业务 seq 必须连续为 [0, 1]，心跳不出现为事件。
     frames = _decode_all(wire)
-    assert [f.seq for f in frames] == [0, 1]
+    assert [f.seq for f in frames] == [1, 2]
     assert [json.loads(f.data)["delta"] for f in frames] == ["你", "好"]
     assert all(f.event == "text.delta" for f in frames)
 
     # 任意 1 字节切分：seq 依旧不漂移。
     one_byte = _decode_all(wire, chunk_size=1)
-    assert [f.seq for f in one_byte] == [0, 1]
+    assert [f.seq for f in one_byte] == [1, 2]
 
 
 def test_tc05_large_payload_over_64kb_single_event():
@@ -139,7 +139,7 @@ def test_tc05_large_payload_over_64kb_single_event():
 def _tc06_wire() -> bytes:
     events = [
         make_event("run-tc06", i, "text.delta", {"delta": text})
-        for i, text in enumerate(["春风", "Summer 雨", "秋\\月", '冬"雪'])
+        for i, text in enumerate(["春风", "Summer 雨", "秋\\月", '冬"雪'], start=1)
     ]
     # 前后各放一个心跳，验证注释帧在多帧流里也不干扰成帧。
     return encode_heartbeat() + b"".join(encode_sse(e) for e in events) + encode_heartbeat()
@@ -150,7 +150,7 @@ def _expected_tc06() -> list[tuple[int | None, str, str]]:
         (e.seq, e.type, json.dumps(e.data, ensure_ascii=False))
         for e in [
             make_event("run-tc06", i, "text.delta", {"delta": text})
-            for i, text in enumerate(["春风", "Summer 雨", "秋\\月", '冬"雪'])
+            for i, text in enumerate(["春风", "Summer 雨", "秋\\月", '冬"雪'], start=1)
         ]
     ]
 
@@ -201,7 +201,7 @@ def test_close_discards_unterminated_residual_and_counts_lines():
     assert decoder.close() == 0
 
     # 复位后仍可正常解码完整帧，残帧没有以任何形式混入。
-    frames = decoder.feed(encode_sse(make_event("run-r", 0, "run.started", {})))
+    frames = decoder.feed(encode_sse(make_event("run-r", 1, "run.started", {})))
     assert len(frames) == 1
     assert frames[0].event == "run.started"
 
@@ -232,21 +232,22 @@ def test_decoder_ignores_unknown_fields_and_event_names():
 
 
 def test_run_event_schema_version_locked_and_seq_non_negative():
-    event = make_event("r1", 0, "run.started")
+    event = make_event("r1", 1, "run.started")
     assert event.schema_version == "1"
     assert event.data == {}
     assert isinstance(event.created_at, datetime)
     # make_event 打的是带时区的 UTC 时间。
     assert event.created_at.tzinfo is not None
 
-    # seq 不允许负数（Field(ge=0)）。
-    with pytest.raises(ValidationError):
-        RunEvent(
-            run_id="r1",
-            seq=-1,
-            type="text.delta",
-            created_at=datetime.now(timezone.utc),
-        )
+    # seq 从 1 起：负数与 0 都不允许（Field(ge=1)）。
+    for bad_seq in (-1, 0):
+        with pytest.raises(ValidationError):
+            RunEvent(
+                run_id="r1",
+                seq=bad_seq,
+                type="text.delta",
+                created_at=datetime.now(timezone.utc),
+            )
 
     # type 必须是 EventType 八值之一，拼错在构造期即失败。
     with pytest.raises(ValidationError):
