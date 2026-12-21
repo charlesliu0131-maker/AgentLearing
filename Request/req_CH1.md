@@ -259,3 +259,92 @@ grep -rn "sk-" CH1-D02/app CH1-D02/exp CH1-D02/tests          # 应无输出
 
 **内容更新**：`Coding/CH1-D02/内容更新.md` 已写
 **提交**：`1446f7a feat(ch1-d02): RunEvent 协议、SSE 编解码、流式 Adapter 与协议测试`
+
+---
+
+### D03（CH1-D03）· FastAPI 流式与 Run Store（约 3 小时 · 待做）
+
+#### 基于哪里改
+- 目录：`Coding/CH1-D03/`；把 `CH1-D02` 的 `app/`、`tests/`、`exp/` **整目录复制**进来（旧 52 条测试继续跑，D03 全量 = 旧 52 + 新增）
+- 基线：复用 `app/llm/{events,sse,streaming,adapter}.py`（现状一句话：D02 已有 RunEvent 协议、SSE 编解码、`DeepSeekStreamAdapter.stream()` 异步迭代器，但**没有任务状态、没有 HTTP 接口**）
+- 依据：`学习笔记/CH1_D3-FastAPI流式与RunStore.md`（PPT 1-3 的 P19–P27）
+
+#### 任务
+
+**1. 建目录复制基线（5 分钟）**
+- `cp -R CH1-D02/app CH1-D02/tests CH1-D02/exp CH1-D03/`；结构按工程实际摆（死命令）：新增 `app/runs/`、`app/agent/`、`app/gateway/`，不往 `app/llm/` 里塞
+
+**2. `app/runs/store.py`（50 分钟）——Run Store（P19 四种能力）**
+```python
+class RunStatus(StrEnum):
+    created / running / completed / failed / cancelled   # 终态三选一，谁最后写谁生效
+
+@dataclass
+class Run:
+    run_id: str; status: RunStatus
+    events: list[RunEvent]; cancel_requested: bool = False
+    created_at: datetime; finished_at: datetime | None = None
+    # 取消/失败原因等按需加字段
+
+class RunStore:
+    def create(self) -> Run
+    def append(self, run_id, event: RunEvent) -> None     # seq 唯一来源；触发通知
+    def events_after(self, run_id, after_seq: int) -> list[RunEvent]
+    def request_cancel(self, run_id) -> None              # 只设信号位，不写终态
+    def finish(self, run_id, status, ...) -> None         # 写终态（completed/failed/cancelled）
+    def get(self, run_id) -> Run                          # 未知 run_id 抛 KeyError
+    async def wait_notify(self, run_id) -> None           # 有新事件/状态变化时返回
+```
+- `seq` **从 0 起**（与 D02 `RunEvent` 的 `ge=0` 对齐）；`append` 负责分配 `seq = 当前最大 + 1`
+- **append 加 `asyncio.Lock`**（并发写不重号）；通知用 `asyncio.Event` 闹钟（可覆盖），**不是单槽 Queue、不是 sleep 轮询**
+- 内存实现即可，但方法形状要与存储解耦（P19：先内存打通协议）
+
+**3. `app/agent/loop.py`（50 分钟）——Loop 生产事件（P20 三边界）**
+```python
+class AgentLoop:
+    def __init__(self, model: StreamingModel, store: RunStore): ...
+    async def run(self, run_id: str, messages: list[dict], *, max_tokens: int = 512) -> None: ...
+```
+- 事件序列：`run.started` → `text.delta`（每个非空增量一条，`data={"delta": text}`）→ `run.completed` / `run.failed` / `run.cancelled`
+- **P20 三边界**：① 模型事件≠Run 事件——`ModelStreamEvent` 必须转成 `RunEvent`，`usage` 记进终态 `data`；② **流结束≠任务成功**——`finish_reason == "length"` → `run.failed`（`data.code="OUTPUT_TRUNCATED"`）；③ **取消不是普通异常**——`asyncio.CancelledError` → `run.cancelled`（不是 failed），且**要 re-raise**
+- 每步之间检查 `store` 的 `cancel_requested`；`error` 事件（坏 JSON 行）→ 记录后继续（与 D02 行为一致）
+
+**4. `app/gateway/routes.py` + `app/main.py`（50 分钟）——三接口分离（P21）**
+- `POST /v1/runs`：body `{messages, max_tokens}` → `202 {"run_id": ...}`；用 `asyncio.create_task(loop.run(...))` 启动后台执行
+- `GET /v1/runs/{id}/events?after_seq=N`：**StreamingResponse + text/event-stream**；先补发 `seq > after_seq` 的事件（`encode_sse`），再循环「等通知 → 推新事件」，每 `HEARTBEAT_INTERVAL = 15.0` 秒发一个 `encode_heartbeat()`（常量可被测试覆盖）；**不重新发起模型请求**
+- `POST /v1/runs/{id}/cancel`：设信号位 → `202 {"status": "cancelling"}`（不等于已停）
+- `GET /v1/runs/{id}`：状态 JSON（status / 事件数 / 终态）；未知 run_id → 404
+- **模型可注入**：模块级 `_model_factory()`（返回 `DeepSeekStreamAdapter(settings)`），测试用 monkeypatch 换 Fake；**测试不发真实请求**
+
+**5. `exp/04_cli_consume.py`（25 分钟，真跑）——CLI 第三端（P26）**
+- `httpx.AsyncClient`：POST 创建 → GET 订阅（`timeout=None`）→ 按 seq 顺序消费（去重）→ 流式打印 delta（`end=""` + flush）→ 直到 `run.completed`
+- 打印：事件类型计数、首 delta 延迟（TTFT）、总耗时、token 账
+
+**6. `tests/`（45 分钟）**
+- `test_store.py`：并发 `append`（gather 20 条）seq 严格递增无重号；`events_after` 补发正确；`request_cancel` 只设信号位；通知能被 `wait_notify` 唤醒
+- `test_routes.py`：`httpx.AsyncClient(transport=ASGITransport(app))`——① 创建返回 202+run_id ② 订阅收到 `run.started`/`text.delta`/`run.completed`（Fake 模型）③ 逐字节/分块流式 ④ cancel 后收到 `run.cancelled` ⑤ `after_seq=1` 补发首帧 seq=2 ⑥ 未知 run 404
+- Fake 模型：实现 `StreamingModel` 协议的内存类（可控事件序列、可控卡住）
+
+**7. `内容更新.md`（10 分钟）**
+- 按 `Knowledge/05` 模板写；「相对上一天」要写清复制了哪些文件、新增哪些模块
+
+#### 不许做什么
+- 在 store / routes / loop 里重试模型调用（D4/D6 的事）
+- 实现 PG / Redis（内存版；但 `RunStore` 的方法形状保持可替换）
+- 订阅断开就取消任务（后台 `create_task` 继续；客户端取消必须走 cancel 接口）
+- 修改 `CH1-D01/`、`CH1-D02/` 的任何文件
+- 新增第三方依赖（pytest-asyncio 也不要装；异步测试沿用 `asyncio.run(...)` 模式）
+- 把 Loop / Store / Routes 全写进一个文件（结构死命令）
+
+#### 验收（我会真跑）
+```bash
+cd Coding/CH1-D03 && ../.venv/bin/python -m pytest -q        # ≥60 passed（旧52 + 新增）
+../.venv/bin/python exp/04_cli_consume.py                    # 真跑：创建→订阅→流式打印→completed
+uvicorn 起服 → POST /v1/runs 202 → GET events 收到 SSE → POST cancel → run.cancelled → after_seq 补发
+grep -rn "sk-" CH1-D03/app CH1-D03/exp CH1-D03/tests         # 应无输出
+```
+- [ ] 三接口分离：202 / 订阅不重发模型请求 / cancel 只设信号位
+- [ ] `after_seq` 补发：首帧 seq = after_seq + 1
+- [ ] Loop 三边界：模型事件→RunEvent 转换；`length` → `run.failed`；`CancelledError` → `run.cancelled` 且 re-raise
+- [ ] 通知即时（wait_notify 被唤醒），心跳定期且不占 seq
+- [ ] 旧 52 条全保留通过；`内容更新.md` 三段齐全；结构符合工程实际
