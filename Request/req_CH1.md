@@ -367,3 +367,96 @@ grep -rn "sk-" CH1-D03/app CH1-D03/exp CH1-D03/tests         # 应无输出
 
 **内容更新**：`Coding/CH1-D03/内容更新.md` 已写（190 行）
 **提交**：`fd3b95c feat(ch1-d03): Run Store、Agent Loop、FastAPI 三接口与 CLI 消费`
+
+---
+
+### D04（CH1-D04）· 取消、恢复与错误协议（约 3.5 小时 · 待做）
+
+#### 基于哪里改
+- 目录：`Coding/CH1-D04/`；把 `CH1-D03` 的 `app/`、`tests/`、`exp/` **整目录复制**进来（旧 78 条测试继续跑；因结构变化不能直接复用的按当天结构改写，其余保留）
+- 基线：`app/runs/store.py`（`request_cancel` 只置信号位、无 `cancelling` 中间态）、`app/agent/loop.py`（已处理 3 边界，但 `LLMHTTPError` 落兜底 `AGENT_LOOP_ERROR`）、`app/gateway/routes.py`
+- 依据：`学习笔记/CH1_D4-取消恢复与错误协议.md`（PPT 1-3 的 P28–P46）
+
+#### 沿用约定（不许另起一套）
+- 错误形态：流式/非流式都抛 `LLMHTTPError`（`status_code/body/retry_after`）· `ResponseParseError` · httpx 异常原样传播（D02 已统一）
+- `seq` 从 1 起，`RunStore.append` 锁内分配；`RunEvent`（`ge=1`）与 8 个 `EventType` 沿用 D02
+- `_model_factory()` 可注入（测试不发真实请求）；`encode_sse` / `encode_heartbeat` 沿用 D02
+- `store.finish()` 只接受三个互斥终态（completed/failed/cancelled）
+
+#### 任务
+
+**1. 建目录复制基线（5 分钟）**
+
+**2. `app/runs/store.py`（35 分钟）——取消状态机（P31）**
+- `RunStatus` 增加 **`CANCELLING`**；新增 `cancel_requested_at: datetime | None`
+- `request_cancel()` 改为 **CAS 语义**：只有 `status ∈ {CREATED, RUNNING}` → 变 `CANCELLING` 并记时间；已 `CANCELLING` 幂等；**已终态 → 拒绝改**（返回 False / 抛，可自定，写 docstring）
+- 终态只能从 `CANCELLING / RUNNING` 等非终态写入；`finish` 维持现状
+
+**3. `app/agent/loop.py`（60 分钟）——接 `classify()` + 错误协议（P35/P40）**
+- 把 D01 的 `app/llm/errors.py`（`classify` / `backoff_seconds`）用起来，**别另写一套判断**：
+  - `RETRY`（白名单 429/5xx/超时）且**尚未发出业务事件**（`text.delta` / `tool.*` 未出现过）→ 有限重试 `max_retries=2`（用 `backoff_seconds(attempt)`，测试可 monkeypatch 掉 sleep）→ 仍失败 → `run.failed`
+  - `GIVE_UP`（401/402/403/400/404/422）→ **不重试** → `run.failed`
+  - `FALLBACK`（`ResponseParseError`）→ 暂按 GIVE_UP 处理（备用模型是 D06 的事）
+  - **已发出业务事件后不再重试**——只能失败（CRITICAL CHECK，P35）
+- **错误事件协议（P40）**：`run.failed` 的 `data` 固定四键：`code`（稳定错误码，如 `UPSTREAM_AUTH` / `UPSTREAM_UNAVAILABLE` / `UPSTREAM_BAD_RESPONSE` / `OUTPUT_TRUNCATED` / `AGENT_LOOP_ERROR`，自己定名写进 docstring）· `stage`（如 `"model.stream"`）· `retryable`（bool）· `hint`（一句人话）
+- **服务端保留、不暴露**：原始异常 / Trace ID / Request ID / Token 使用 / 工具副作用状态 → 存 `run.error`（或 run 元数据）；`event.data` 里**不许**出现 `sk-`、prompt 原文、内部堆栈（P40 DO NOT 暴露）
+- 取消检查点：启动前 / 事件间 / 流耗尽后（沿用 D03），终态写 `run.cancelled`
+
+**4. `app/runs/checkpoint.py`（30 分钟）——Checkpoint 6 字段（P38）**
+```python
+@dataclass
+class Checkpoint:
+    loop_step: str
+    completed: list[str]
+    next_cursor: int
+    context_digest: str
+    tool_state: list[dict]
+    version: int = 1
+```
+- `to_json()` / `from_json()` / `save(path)` / `load(path)`；`context_digest` 用 `hashlib.sha256` 对 messages 内容摘要（**不是全文**）
+- Loop 在关键点更新内存 checkpoint（`streaming` 期间 `next_cursor = last_seq`、`loop_step` 反映阶段；完成后 `completed` 列表齐全）；**run 结束时**进 `Run` 元数据（`run.checkpoint`）
+
+**5. 看门狗 `app/agent/watchdog.py`（25 分钟）——S1–S5 取消升级（P29/P31）**
+- `routes` 保存 `run_id → task` 映射（已有 `_background_tasks`，改成 dict 或附加映射）
+- `POST /cancel` 后启动看门狗：等 `CANCEL_GRACE` 秒（**模块级常量，默认 10.0，测试可 monkeypatch 小值**）；若 task 还没结束 → `task.cancel()`（强制）→ Loop 的 `CancelledError` 分支写 `run.cancelled`（`data.reason="watchdog_timeout"`，并记录等待秒数）
+- 取消期间 `GET /v1/runs/{id}` 能看到 `status="cancelling"`（中间态可见）
+
+**6. `exp/05_partial_save.py`（20 分钟，真跑）**
+- 真跑 uvicorn（或直调 loop）+ 后 cancel：等终态后从 store 落盘**6 字段快照**（已输出文本 / `last_seq` / Loop 步骤 / 工具状态（空则 `[]` 并说明）/ token 用量 / `cancelled_at`）→ 打 JSON，确认 `run.cancelled` 在事件里
+
+**7. `exp/06_failure_protocol.py`（20 分钟，真跑 + fake）**
+- 真跑：坏 key → 401 → 打印 `run.failed` 的 `data`（四键齐全、retryable=false）
+- fake：连续 429 → 断言重试次数 = `max_retries` 后 `UPSTREAM_UNAVAILABLE`（retryable=true）；发出 1 个 delta 后 429 → 断言**不重试**
+- 检查 data 字符串里没有 `sk-` / prompt 原文 / `Traceback`
+
+**8. `tests/`（45 分钟，新增 ≥15 条）**
+- `test_cancel_state_machine.py`：CAS（created/running→cancelling 成功；终态拒绝；幂等）；中途 GET 见 `cancelling`
+- `test_watchdog.py`：fake 卡住的模型 → cancel → grace 后强制 → `run.cancelled` reason
+- `test_loop_failures.py`：401 不重试 / 429 重试两次后成功 / 429 耗尽 → `UPSTREAM_UNAVAILABLE` / 出过 delta 后 429 不重试 / `run.failed.data` 四键齐全
+- `test_checkpoint.py`：6 字段往返、`save/load` 文件、digest 不含全文
+- 旧 78 条：`request_cancel` 语义变了（现在会变 CANCELLING）——相关断言按新结构改；其余保留
+
+**9. `内容更新.md`（10 分钟）**
+
+#### 不许做什么
+- 不新增第三方依赖（无 redis / pg / docker）
+- 不实现工具层取消（无 Tool Runtime；写进未来 M2 的备注即可）
+- 不在 `loop.py` 里碰 HTTP / SSE 编码（P41：Loop 不操作 HTTP）
+- 不在 `run.failed` 事件里暴露 key / prompt 原文 / 堆栈
+- 不推翻 `classify()` 自己写一套状态码判断
+- 不修改 `CH1-D01/..-D03` 的任何文件
+
+#### 验收（我会真跑）
+```bash
+cd Coding/CH1-D04 && ../.venv/bin/python -m pytest -q        # ≥95 passed（旧78 + 新≥15）
+../.venv/bin/python exp/05_partial_save.py                    # 6 字段快照 JSON
+../.venv/bin/python exp/06_failure_protocol.py                # 四键错误协议 + 重试边界
+uvicorn：POST /v1/runs → POST cancel → GET 见 cancelling → 终态 cancelled（或 watchdog 强制）
+grep -rn "sk-" CH1-D04/app CH1-D04/exp CH1-D04/tests           # 应无输出
+```
+- [ ] 取消状态机：`running → cancelling → cancelled`，终态不可再 cancel（CAS）
+- [ ] 看门狗：grace 超时强制取消，终态 `run.cancelled` 带 reason
+- [ ] 重试策略走 `classify()`：白名单重试（≤2 次）、黑名单不重试、**出过业务事件后不重试**
+- [ ] `run.failed.data` 四键（code/stage/retryable/hint）齐全；不泄露 key/prompt/堆栈
+- [ ] Checkpoint 6 字段 + save/load 往返
+- [ ] 旧 78 条保留（改后的）全过；`内容更新.md` 三段；结构合规
