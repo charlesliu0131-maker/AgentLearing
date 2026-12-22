@@ -348,3 +348,22 @@ grep -rn "sk-" CH1-D03/app CH1-D03/exp CH1-D03/tests         # 应无输出
 - [ ] Loop 三边界：模型事件→RunEvent 转换；`length` → `run.failed`；`CancelledError` → `run.cancelled` 且 re-raise
 - [ ] 通知即时（wait_notify 被唤醒），心跳定期且不占 seq
 - [ ] 旧 52 条全保留通过；`内容更新.md` 三段齐全；结构符合工程实际
+
+#### 完成记录 · 2026-12-22
+（目录：`Coding/CH1-D03/`；基线 = 复制 `CH1-D02` 的 `app/` `tests/` `exp/`）
+
+今日实现 D03 流式任务化：Run Store + Agent Loop + FastAPI 三接口 + CLI 消费。
+
+- 定义 `app/runs/store.py::RunStore`：`create / append / events_after / request_cancel / get / mark_running / finish / wait_notify`——`append` 在 `asyncio.Lock` 内分配权威 `seq`（从 1）；每 run 一个可覆盖的 `asyncio.Event` 闹钟（非单槽 Queue、非轮询）；`finish` 只接受三个互斥终态。
+- 定义 `app/agent/loop.py::AgentLoop.run()`：消费 `StreamingModel` → publish `RunEvent`；**三边界**——`text_delta`→`text.delta`（usage 汇总进终态 data）、`finish_reason=length`→`run.failed(OUTPUT_TRUNCATED)`、`asyncio.CancelledError`→`run.cancelled` 并 **re-raise**；取消检查点：启动前 / 每事件间 / 流耗尽后。
+- 定义 `app/gateway/routes.py`：`POST /v1/runs` 202 → `asyncio.create_task`；`GET /v1/runs/{id}/events?after_seq=` SSE（先补发再推实时，`HEARTBEAT_INTERVAL=15.0` 可覆盖，终态后 drain 再关流）；`POST /v1/runs/{id}/cancel` 202（只设信号位）；`GET /v1/runs/{id}` 状态查询，未知 404；`_model_factory` 可 monkeypatch 注入 Fake。
+- 定义 `app/main.py`（FastAPI app + `/health`）、`exp/04_cli_consume.py`（CLI 第三端真跑）、`tests/{test_store,test_loop,test_routes}.py`（新增 26 条）。
+
+**验证（真跑）**
+- `cd CH1-D03 && ../.venv/bin/python -m pytest -q` → **78 passed**（旧 52 全保留 + 新 26）
+- `exp/04` 真跑（真实 uvicorn + 真实 DeepSeek SSE）：39 个 text.delta + run.started + run.completed，`seq 1..41` 严格连续、0 重复帧、终态 `finish_reason=stop`、token 账记录（`reasoning_tokens=304`）、`GET /runs/{id}` status=completed
+- 手动 uvicorn 全流程：`POST /v1/runs` → **202**；`GET events` → `id:1 run.started` / `text.delta`；`?after_seq=3` → **首帧 id:4**；`POST cancel` → 202 `{"status":"cancelling"}` → 1.4s 后 status=`cancelled`，末帧 `run.cancelled {"reason":"cancel_requested"}`；未知 run → 404
+- 截断边界实测：`max_tokens=120` 的小预算真跑触发 `finish_reason=length` → `status=failed, error_code=OUTPUT_TRUNCATED`（P20 边界 2 现场）
+
+**内容更新**：`Coding/CH1-D03/内容更新.md` 已写（190 行）
+**提交**：`fd3b95c feat(ch1-d03): Run Store、Agent Loop、FastAPI 三接口与 CLI 消费`
