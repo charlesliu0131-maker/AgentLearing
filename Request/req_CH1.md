@@ -460,3 +460,24 @@ grep -rn "sk-" CH1-D04/app CH1-D04/exp CH1-D04/tests           # 应无输出
 - [ ] `run.failed.data` 四键（code/stage/retryable/hint）齐全；不泄露 key/prompt/堆栈
 - [ ] Checkpoint 6 字段 + save/load 往返
 - [ ] 旧 78 条保留（改后的）全过；`内容更新.md` 三段；结构合规
+
+#### 完成记录 · 2026-12-25
+（目录：`Coding/CH1-D04/`；基线 = 复制 `CH1-D03` 的 `app/` `tests/` `exp/`）
+
+今日实现 D04 取消、恢复与错误协议：取消状态机 CAS、classify 重试闸门、四键错误协议、Checkpoint 六字段、S1–S5 看门狗。
+
+- 修改 `app/runs/store.py`：`RunStatus` 增加 **`CANCELLING`** 中间态；`request_cancel()` 改 **CAS**（created/running → cancelling，记 `cancel_requested_at`；cancelling 幂等返回 False；终态拒绝——路由回 409）；新增 `mark_force_cancel()` 登记看门狗强制原因与等待秒数；`Run` 元数据新增 `usage` / `checkpoint` / `force_cancel`。
+- 修改 `app/agent/loop.py`：失败走 **D01 `classify()` + `backoff_seconds()`**（不另写判断）；重试闸门 = `RETRY` + 未产出业务事件 + 预算未耗尽（≤2 次）；终态 `run.failed.data` 固定四键 `{code, stage, retryable, hint}`，稳定码枚举 `UPSTREAM_AUTH / UPSTREAM_BILLING / UPSTREAM_REJECTED / UPSTREAM_UNAVAILABLE / UPSTREAM_BAD_RESPONSE / OUTPUT_TRUNCATED / AGENT_LOOP_ERROR`；原始异常与供应商细节只落服务端 `run.error`。
+- 定义 `app/runs/checkpoint.py`：Checkpoint 六字段（`loop_step / completed / next_cursor / context_digest(sha256, 非全文) / tool_state / version=1`）+ `to_json/from_json/save/load`。
+- 定义 `app/agent/watchdog.py::watch_cancel()`：S1 CAS → S2 `wait_for(shield(task), grace)` → S3 超时 `task.cancel()` → S4 Loop 落终态 → S5 `mark_force_cancel` 登记原因与等待秒数；看门狗不写业务事件（守「Loop 是唯一事实生产者」）。
+- 修改 `app/gateway/routes.py`：cancel 端点 CAS + 启动看门狗；cancelling 幂等 202；**终态后再 cancel → 409**；未知 404。
+- 新增 `exp/05_partial_save.py`（六字段快照落盘 JSON）、`exp/06_failure_protocol.py`（错误协议三场景）；新增 `tests/test_{cancel_state_machine,watchdog,checkpoint,loop_failures}.py`（22 个）。
+
+**验证（真跑）**
+- `cd CH1-D04 && ../.venv/bin/python -m pytest -q` → **105 passed**（旧 78 保留 + 新 27；86 个测试函数）
+- `exp/05`：CAS `cancelling` → `run.cancelled`；六字段快照落盘 `exp/05_partial_snapshot.json`（watchdog_outcome=cooperative，cancel_to_terminal 8.6ms）
+- `exp/06`：真坏 key → `UPSTREAM_AUTH / retryable=false`（服务端 run.error 保留原始异常、key 打码）；连续 429 → 3 次调用 + 2 条 `run.retrying`（退避 0.67s/1.14s）→ `UPSTREAM_UNAVAILABLE / retryable=true`；**1 个 delta 后 429 → 不重试**（CRITICAL CHECK），半截正文保留，hint 指向事件流 + Checkpoint 恢复
+- 手动 uvicorn：`POST cancel` → 202 → 立即 GET **status=cancelling**（中间态可见）→ 3s 后 `cancelled`；末帧 `run.cancelled {reason: cancel_requested}`；**终态后再 cancel → 409**
+
+**内容更新**：`Coding/CH1-D04/内容更新.md` 已写（203 行）
+**提交**：`d811be2 feat(ch1-d04): 取消状态机 CAS、classify 重试、错误协议四键、Checkpoint 六字段与看门狗`

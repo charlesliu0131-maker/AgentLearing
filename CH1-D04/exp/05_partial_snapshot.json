@@ -1,17 +1,17 @@
 {
-  "run_id": "29cc3d57b9114150ad4bf840a7332ea0",
-  "generated_at": "2026-12-25T14:15:56.208741+00:00",
+  "run_id": "9f05abc0395b46798089f4f51ab53679",
+  "generated_at": "2026-12-25T14:22:11.125086+00:00",
   "prompt_chars": 103,
   "max_tokens": 2048,
   "partial_output": {
-    "text": "1977年，美国“阿尔文”号深潜器在加拉帕戈斯裂谷海底发现了一片此前难以想象的世界：没有阳光，却聚集着管状蠕虫、蛤、盲虾和微生物。海底裂缝中喷出富含矿物质的热液，与冰冷海水相遇后形成“黑烟囱",
-    "chars": 95,
-    "text_delta_events": 66
+    "text": "1977年，美国“阿尔文”号深潜器在东太平洋加拉帕戈斯裂谷附近下潜，科学家原本只是考察海底扩张，却意外发现了一处处冒着热液的“海底烟囱”。漆黑的海底没有一丝阳光，热泉喷口附近却聚集着成群的蛤、虾、蟹和管状蠕虫，形成一个异常繁盛的生命群落。热泉喷出的流体",
+    "chars": 126,
+    "text_delta_events": 85
   },
-  "last_seq": 68,
+  "last_seq": 87,
   "event_counts": {
     "run.started": 1,
-    "text.delta": 66,
+    "text.delta": 85,
     "run.cancelled": 1
   },
   "checkpoint": {
@@ -21,7 +21,7 @@
       "model.stream",
       "run.cancelled"
     ],
-    "next_cursor": 68,
+    "next_cursor": 87,
     "context_digest": "7077c75c729f34088cdfbc8c120227e7ff920a55a28f96c7b5be743128f85967",
     "tool_state": [],
     "version": 1
@@ -32,15 +32,15 @@
     "model.stream",
     "run.cancelled"
   ],
-  "next_cursor": 68,
+  "next_cursor": 87,
   "context_digest": "7077c75c729f34088cdfbc8c120227e7ff920a55a28f96c7b5be743128f85967",
   "context_digest_note": "messages 规范 JSON 的 SHA-256，只存摘要不存 prompt 全文",
   "tool_state": [],
   "tool_state_note": "D04 未实现 Tool Runtime / 工具层取消，tool_state 恒为空列表 []；工具调用状态（call_id、是否已发出、副作用）留待 M2 工具运行时扩展。",
   "token_usage": null,
   "cancel": {
-    "cancel_requested_at": "2026-12-25T14:15:56.203048+00:00",
-    "cancelled_at": "2026-12-25T14:15:56.205910+00:00",
+    "cancel_requested_at": "2026-12-25T14:22:11.116444+00:00",
+    "cancelled_at": "2026-12-25T14:22:11.123615+00:00",
     "cancelled_event_data": {
       "reason": "cancel_requested"
     },
@@ -49,9 +49,9 @@
     "watchdog_outcome": "cooperative"
   },
   "timing_ms": {
-    "first_text_delta_ms": 4622.2,
-    "cancel_to_terminal_ms": 5.6,
-    "total_ms": 5229.0,
+    "first_text_delta_ms": 2196.2,
+    "cancel_to_terminal_ms": 8.6,
+    "total_ms": 2806.0,
     "watchdog_grace_s": 8.0
   }
 }
