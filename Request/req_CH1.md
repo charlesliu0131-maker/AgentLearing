@@ -594,4 +594,112 @@ grep -rn "sk-" CH1-D05/app CH1-D05/exp CH1-D05/tests          # 应无输出
 
 **批改遗留（③ 设计级，已实测）**：变量值含 `</data>` 可伪造数据区闭合（渲染后指令跑到 `<data>` 区外）——render 需校验/转义 value；记入 D06/M8 待办。
 **内容更新**：`Coding/CH1-D05/内容更新.md` 已写
-**提交**：见本次 commit
+**提交**：见本次 commit\n
+---
+
+### D06（CH1-D06）· LLM Gateway：统一模型调用入口与出口（约 3.5 小时 · 待做）
+
+#### 基于哪里改
+- 目录：`Coding/CH1-D06/`——**基线已由 Agent 建好**（复制 `CH1-D05` 的 `app/` `tests/` `exp/`，旧 113 条测试继续跑）
+- 基线：`app/llm/{client,errors}.py`（classify / backoff）· `app/llm/{streaming,adapter}.py`（流式协议）· `app/prompts/`（D05 模板）· `app/gateway/routes.py`（Run 接口，不动）· `app/main.py`
+- 依据：`学习笔记/CH1_D6-LLM Gateway.md`（PPT 1-6 全 13 页 + 视频补充标注）
+
+#### 沿用约定（不许另起一套）
+- 错误形态：`LLMHTTPError` / httpx 异常原样传播；重试判断**必须走 D01 的 `classify()` + `backoff_seconds()`**，可再包一个 `is_retryable(exc)` 函数（视频补充），不许另写状态码判断
+- 模板：`library.get(name, version)` **显式版本 fail-closed**（D05）；system 不替换；渲染后 `<data>` 边界沿用
+- 测试注入模式沿用 `_model_factory()` / MockTransport（测试不发真实请求，exp 真跑）
+- Trace 字段对齐 D03/D04 run 元数据的风格；「请求的模型」与「实际返回的模型」分开记（fallback 留痕）
+
+#### 任务
+
+**1. `app/llm/models.py`（35 分钟）——ModelConfig + 注册表（P5，视频补充：主备用平台名）**
+```python
+@dataclass(frozen=True)
+class ModelConfig:
+    name: str               # 平台名，如 "fast-model" / "backup-model"（不写真实模型名）
+    model_env: str          # 真实模型名读哪个环境变量
+    base_url_env: str       # 供应商 Base URL 的环境变量名
+    api_key_env: str        # Key 的环境变量名（Key 不出现在代码/配置值里）
+    supports_json_schema: bool  # 结构化能力按模型记（D01 实测：能传 ≠ 会执行）
+
+def get_model(name: str) -> ModelConfig      # 未知 → GatewayErrorCode.UNKNOWN_MODEL
+def get_provider(cfg: ModelConfig) -> ...    # 从 env 组装出可调用的 Provider
+```
+- 注册 `fast-model`（主）与 `backup-model`（备）两条；`_model_factory` 改为按 `ChatRequest.model` 取——注入模式保持
+- 环境变量名写进 `.env.example`（不许真 key 进仓库）
+
+**2. `app/gateway/llm_schemas.py`（40 分钟）——请求/响应/错误协议（P4，视频补充两条设计）**
+```python
+class ChatRequest(BaseModel):
+    model: str                                  # 平台名（fast-model / backup-model）
+    messages: list[Message]                     # Message: extra="forbid"——禁未声明字段
+    template: str | None = None                 # 模板名
+    template_version: str | None = None         # 显式版本
+    variables: dict[str, str] = {}              # 只传变量；不许覆盖模板
+    schema_name: str | None = None              # 结构化输出目标（P5 二次校验）
+    stream: bool = False
+class ChatResponse(BaseModel): ...
+class GatewayErrorCode(StrEnum):                # 稳定错误码（P12）
+    UNKNOWN_MODEL / UNKNOWN_PROMPT_TEMPLATE / MISSING_PROMPT_VARIABLE /
+    SCHEMA_VALIDATION_FAILED / UPSTREAM_UNAVAILABLE / OUTPUT_TRUNCATED
+```
+- **字段冲突入口报错**：`schema_name` 与 `stream=True` 同时给 → 422（流式无法做增量结构化校验，视频补充 [05:00–10:00]）；未知模型 → 404/422 + `unknown_model`
+- 响应错误体沿用 D04 四键（code/stage/retryable/hint）风格
+
+**3. `app/llm/gateway.py`（70 分钟）——统一入口（P6/P9/P10，本天主件）**
+```python
+class LLMGateway:
+    def complete(self, req: ChatRequest) -> ChatResponse   # 非流式
+    def stream(self, req: ChatRequest) -> Iterator[...]:    # 流式（逐块，见 4）
+```
+- 顺序：校验请求 → 渲染模板（`library.get` 显式版本；缺变量 → `missing_prompt_variable`）→ Provider 转换 → 显式重试（`is_retryable` + `classify`，≤2 次，退避用 `backoff_seconds`）→ 主模型失败耗尽 → **fallback 备用模型**（trace 记 `requested_model` ≠ `model_used`）
+- **结构化二次校验**（视频补充）：供应商 200 且原生 schema 通过 ≠ 完成——**本地 Pydantic 再校验**（语法/类型/业务），失败 → `schema_validation_failed`，**不进 Loop**（不变量 1）
+- **SDK 对象不出 Provider**：Provider 只返回 `str + Usage`（P6）
+- **trace 七字段**（P10）：模型 · Prompt 名/版本 · token · cost（定价表可 hardcode）· latency · attempts · 状态 + **requested_model / model_used 分开**；成功失败都记（视频补充）
+- **注意**：`finish_reason=length` → `output_truncated`（沿用 D03 口径），不重试
+
+**4. 流式 + fallback 分界（视频补充 [15:00–20:00]，P7 + 不变量 2）**
+- `stream()`：逐块转发（收一块发一块，禁假流式）；**首块发出前**主模型失败 → 允许切备用；**首块已发** → 不许切（否则客户端看到重复/矛盾内容），直接报 `upstream_unavailable`（不变量 2）
+- **流式 usage 按供应商开关**：加 `stream_options={"include_usage": true}`（D02 实测：usage 挂 finish 帧）；Provider 层补齐，trace 照记
+
+**5. `app/gateway/llm_routes.py` + 挂载（30 分钟）——三入口（P11）**
+- `POST /v1/llm/chat`（非流式，带结构化校验）· `POST /v1/llm/stream`（SSE 逐块）· `GET /v1/llm/trace`（内存 trace 表查询，可按 run/模型过滤）
+- 挂进 `app/main.py`（Run 路由不动）；`app/gateway/routes.py` 与 `llm_routes.py` **分开**（笔记 §五 命名提醒）
+
+**6. `tests/test_llm_gateway.py`（50 分钟，≥12 条，全 mock）**
+- 未知模型 → `unknown_model`；模板不存在 → `unknown_prompt_template`；缺变量 → `missing_prompt_variable`（异常信息含变量名）
+- 合法 JSON 不符 Schema → `schema_validation_failed`（不变量 1）
+- 主模型连续失败 → 重试 ≤2 后 fallback 成功，trace 里 `requested_model=fast-model, model_used=backup-model`
+- **流式：首块后失败 → 不切模型，直接失败**（不变量 2，核心）
+- **流式：首块前失败 → 切备用成功**（能区分两个阶段）
+- 流式逐块 `content.delta`（非假流式）；流式 usage 有值（include_usage 生效）
+- `stream=True` + `schema_name` 同给 → 422；Message 带未声明字段 → ValidationError
+- 成功与失败调用都在 trace 查得到
+
+**7. `exp/08_gateway_trace.py`（30 分钟，真跑）**
+- 起 uvicorn，真调三接口：① 非流式 `chat`（带 template+version+variables）② 流式 `stream`（逐块打印）③ `GET /v1/llm/trace` 打出三条记录（含 requested/model_used/attempts/cost）
+- 运行方式沿用 `sys.path.insert`
+
+**8. `内容更新.md`（10 分钟）**
+
+#### 不许做什么
+- 不引 LiteLLM / OpenRouter / langchain（自建最小 Gateway）
+- 真实模型名 / Base URL / Key 硬编码进 `models.py`（只存环境变量名）
+- SDK 隐式重试开着（`max_retries=0` 显式设）
+- 首块后静默换模型重写（不变量 2，红灯）
+- schema 校验失败的输出进 Loop（不变量 1，红灯）
+- 把 LLM 路由混进 `app/gateway/routes.py`（Run 路由）
+- 新增第三方依赖
+
+#### 验收（我会真跑）
+```bash
+cd Coding/CH1-D06 && ../.venv/bin/python -m pytest -q        # ≥125 passed（旧113 + 新≥12）
+../.venv/bin/python exp/08_gateway_trace.py                   # 三接口真跑 + trace 三条
+uvicorn：POST /v1/llm/chat → LLMResponse；POST /v1/llm/stream → 逐块；GET /v1/llm/trace → 有记录
+grep -rn "sk-\|api.deepseek.com" CH1-D06/app --include=*.py | grep -v "client.py\|adapter.py\|streaming.py\|models.py 的 env 名"   # 业务层无泄漏
+```
+- [ ] 三条不变量成立且各有测试（schema 不进 Loop / 首块后不回切 / 主备同协议）
+- [ ] fallback 留痕：trace 能回答「这次打的是哪个模型、哪个 Prompt 版本、重试几次、花多少钱」
+- [ ] 显式重试走 `classify()`；SDK `max_retries=0`
+- [ ] 模板只传变量不许覆盖；显式版本
+- [ ] 旧 113 条保留通过；`内容更新.md` 三段
