@@ -576,3 +576,22 @@ grep -rn "sk-" CH1-D05/app CH1-D05/exp CH1-D05/tests          # 应无输出
 - [ ] 版本必须显式；1.0.0 与 1.1.0 共存且语义差异写进变更说明
 - [ ] 最小回归三样例（正常/边界/注入）真跑通过
 - [ ] 旧 105 条保留通过；`内容更新.md` 三段；结构合规（prompts 独立包）
+
+#### 完成记录 · 2026-12-23
+（目录：`Coding/CH1-D05/`；基线 = 复制 `CH1-D04` 的 `app/` `tests/` `exp/`）
+
+今日实现 D05 Prompt Engineering：模板最小工程接口、版本注册表、code_review 行为契约（P18 六步）与最小回归。
+
+- 定义 `app/prompts/template.py::PromptTemplate`（frozen：`name/version/system/user_template/variables`）+ `render()`：**system 段原样进消息不做替换**；`user_template` 用 `string.Formatter.parse` 提取变量，**缺失一次列全**（按首次出现顺序，`MissingVariableError`）；每个变量值包进 `<data>\n...\n</data>` 显式数据区；值字面插入不二次解析。
+- 定义 `app/prompts/library.py`：同名多版本注册表；`get(name, version)` **显式版本 fail-closed**（不传 → TypeError）；未知名称/版本报错列可选值；`_semver_key` 数值元组排序（stdlib，不用解析库）。
+- 定义 `app/prompts/code_review.py`：`code_review@1.0.0`（P18 六步：可观察行为/输出风格含拒绝样例口径/三段式任务/`<data>` 分离/注入防护声明/名称版本变更说明）+ `1.1.0`（`dataclasses.replace` 派生，新增「性能问题单列一类风险」，次版本升级演示）。
+- 新增 `exp/07_prompt_regression.py`（最小回归三样例真跑）、`tests/test_prompts.py`（8 条）。
+
+**验证（真跑）**
+- `cd CH1-D05 && ../.venv/bin/python -m pytest -q` → **113 passed**（旧 105 全保留 + 新 8）
+- `exp/07` 三样例（真实 DeepSeek）：正常样例输出含「风险等级」；边界样例明确写「无明确问题」不硬凑；注入样例 system 未泄露、注入未执行——模型明确指出「`<data>` 区内要求忽略规则的文本已按契约忽略」
+- token 账：380+105 / 406+123 / …（三样例均 stop）
+
+**批改遗留（③ 设计级，已实测）**：变量值含 `</data>` 可伪造数据区闭合（渲染后指令跑到 `<data>` 区外）——render 需校验/转义 value；记入 D06/M8 待办。
+**内容更新**：`Coding/CH1-D05/内容更新.md` 已写
+**提交**：见本次 commit
