@@ -703,3 +703,27 @@ grep -rn "sk-\|api.deepseek.com" CH1-D06/app --include=*.py | grep -v "client.py
 - [ ] 显式重试走 `classify()`；SDK `max_retries=0`
 - [ ] 模板只传变量不许覆盖；显式版本
 - [ ] 旧 113 条保留通过；`内容更新.md` 三段
+
+#### 完成记录 · 2026-12-29
+（目录：`Coding/CH1-D06/`；基线 = 复制 `CH1-D05` 的 `app/` `tests/` `exp/`）
+
+今日实现 D06 LLM Gateway：统一入口、Provider 抽象、显式重试 + 主备 fallback、结构化二次校验、trace 表与三 HTTP 入口。
+
+- 定义 `app/llm/models.py`：`ModelConfig` 注册表只存**平台名 + 环境变量名**（`fast-model` 主 / `backup-model` 备，`supports_json_schema` 按模型记）；`EnvProvider` 是唯一组装点（`LLMClient` + `DeepSeekStreamAdapter`），SDK/httpx 对象不出 Provider（P6）；自带 stdlib 极简 `.env` 加载（共享 + 当天，`setdefault` 真实环境优先，`${VAR}` 展开，不引 python-dotenv）；流式显式带 `stream_options.include_usage`、非流式 `thinking=disabled`。
+- 定义 `app/gateway/llm_schemas.py`：`ChatRequest`（`extra="forbid"`；模板需显式版本；`stream=True` 与 `schema_name` 互斥 → 422）/ `Message`（extra=forbid 禁未声明字段）/ 六类 `GatewayErrorCode`（各配默认 HTTP 码与 retryable）/ 四键错误体（沿用 D04 风格）/ `STRUCTURED_MODELS` 注册表（本地 Pydantic 二次校验目标）。
+- 定义 `app/llm/gateway.py::LLMGateway`（主件）：模板渲染（显式版本，缺变量 → `missing_prompt_variable` 一次列全）→ 显式重试（`is_retryable` 只包 D01 `classify()`，`MAX_RETRIES=2` + `backoff_seconds`）→ 主备 fallback（`FALLBACK_CHAIN`，trace 记 `requested_model` ≠ `model_used` ≠ `upstream_model` 三层）→ 结构化二次校验（剥 code fence → json.loads → Pydantic，失败 `schema_validation_failed` 不进 Loop）→ `finish_reason=length` → `output_truncated` 不重试。流式：**`emitted` 闸门**——首块前可同模型重试 / 切备用；首块已发禁止任何重试/切换（`retryable=False`，hint 指引按 trace_id 整体重试）。`TraceStore` 成功失败都记（attempt_log 含 `after_first_chunk`）。
+- 定义 `app/gateway/llm_routes.py` 三入口（`POST /v1/llm/chat` / `POST /v1/llm/stream` / `GET /v1/llm/trace` 支持 model/status/trace_id 过滤），`main.py` 独立挂载 `llm_router`（不混 Run 路由）。
+- 新增 `tests/test_llm_gateway.py`（18 条：两条不变量各一 —— `test_13` 首块后不回切 + `test_14` 首块前可切；模板/校验/冲突/forbid/trace 全覆盖）、`exp/08_gateway_trace.py`（真跑三接口 + trace 三条）、`.env.example`（主备变量样例，真 key 不进仓库）。
+
+**验证（真跑）**
+- `cd CH1-D06 && ../.venv/bin/python -m pytest -q` → **131 passed**（旧 113 全保留 + 新 18）
+- `exp/08` 真跑：非流式带模板（`code_review@1.0.0`，cost=$2.9e-05）；流式 61 块真逐块 + usage；`backup-model` 直调；trace 三条完整回答「哪个模型 / 哪个 Prompt 版本 / 重试几次 / 花多少钱」
+- 手动 uvicorn：`unknown_model` → 404 四键错误体；`stream+schema` → 422 入口拦截；Message 未声明字段 → 422；**schema 校验失败场景**（模板输出自然语言 vs schema 要 JSON）→ 正确拦截、`raw_preview` 留痕、不进 Loop、失败 trace 落表
+- key/地址泄漏扫描：models/gateway/llm_routes/llm_schemas/tests/exp 零命中
+
+**批改遗留（③ 设计级，不阻塞）**
+1. **失败 trace 的 usage/cost 丢失**：`_record_failure` 不带 usage——schema 校验失败这类「HTTP 成功但校验失败」的调用实际消耗了 379 prompt tokens，trace 里记 0。P10 说 trace 要能做成本归因，失败调用恰恰是最该归因的。修法：ctx 里维护 `last_usage`，失败也带上。
+2. **观察**：`code_review` 模板输出自然语言（P18 设计）与 `code_review_result` schema（要 JSON）不配套——两者组合使用必然校验失败。这是调用方组合问题不是 bug，但建议在 `.env.example` 或路由文档注明「schema_name 需配要求 JSON 输出的模板」；结构化成功路径目前只有 mock 测试（test_06），真跑未验。
+
+**内容更新**：`Coding/CH1-D06/内容更新.md` 已写
+**提交**：见本次 commit（用户完成代码 + Agent 补完成记录）

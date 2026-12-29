@@ -12,13 +12,16 @@ from __future__ import annotations
 import uvicorn
 from fastapi import FastAPI
 
+from app.gateway.llm_routes import router as llm_router
 from app.gateway.routes import router
 
 app = FastAPI(
-    title="CH1-D03 · FastAPI 流式与 Run Store",
+    title="CH1-D06 · LLM Gateway 统一入口 + D03 Run Store",
     version="1.0.0",
 )
+# D04 Run 路由保持不动；D06 LLM 三入口在独立文件 / 独立前缀挂载。
 app.include_router(router)
+app.include_router(llm_router)
 
 
 @app.get("/health")
