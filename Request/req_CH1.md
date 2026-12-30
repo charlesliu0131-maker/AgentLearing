@@ -727,3 +727,82 @@ grep -rn "sk-\|api.deepseek.com" CH1-D06/app --include=*.py | grep -v "client.py
 
 **内容更新**：`Coding/CH1-D06/内容更新.md` 已写
 **提交**：见本次 commit（用户完成代码 + Agent 补完成记录）
+
+---
+
+### D07（CH1-D07）· 阶段一收尾：可配置 + 可持久化 + 关联打通（约 3.5 小时 · 待做）
+
+> 与你确认过的组合（2026-12-29）：YAML 配置外移（破例装 pyyaml）+ trace 落 SQLite + 关联字段 + 两个遗留修复。不做：OpenAI Compatible API、鉴权/限流/熔断、Docker（本机未装）、Prompt Bundle 九件。
+
+#### 基于哪里改
+- 目录：`Coding/CH1-D07/`——**基线已由 Agent 建好**（复制 `CH1-D06` 的 `app/` `tests/` `exp/`，旧 131 条测试继续跑；`.env`/`.env.example` 未复制，沿用 `../.env` 共享 key）
+- **依赖已由 Agent 装好**：`uv add pyyaml`（6.0.5，本天唯一允许的新依赖，已进 `pyproject.toml` + `uv.lock`）
+- 基线：`app/llm/models.py`（注册表常量——要外移）、`app/llm/gateway.py`（TraceStore 内存表——要落库）、`app/gateway/llm_schemas.py`（ChatRequest——要加关联字段）
+- 依据：`学习笔记/CH1_D7-阶段一收尾-项目演进路线.md`（P15-3 / P15-6 / P11 / P8 / P10 + §五 复盘表）
+
+#### 沿用约定（不许另起一套）
+- 错误形态 / `classify()` / `is_retryable` / `backoff_seconds`：全沿用，不动
+- 模板显式版本 fail-closed、`extra="forbid"`、`stream+schema` 互斥：沿用
+- 两条不变量（首块后不回切 / schema 不进 Loop）与 `emitted` 闸门：沿用且测试保留
+- trace 表字段命名沿用 D06（`requested_model/model_used/upstream_model/attempt_log`…），SQLite 只是把存储换掉 + 加列
+
+#### 任务
+
+**1. `gateway.yaml` + `app/gateway/config.py`（60 分钟）——配置外移（P15-3）**
+- 新建 `CH1-D07/gateway.yaml`：把 `models.py` 里的**模型注册表（fast/backup 的 env 名、json_schema 能力）、fallback 链、价格表**移进去；结构自定但要含三层：`providers` / `models`（平台名 → env 名映射 + 能力声明）/ `routing`（fallback 顺序 + 价格）
+- `app/gateway/config.py`：`load_config(path) -> GatewayConfig`——`yaml.safe_load`（**禁 `yaml.load`**）；任何解析/结构错误抛 `ConfigError` → **Gateway 构造时直接拒绝启动**（fail-fast，不许带默认值硬跑）；`models.py` 的注册表改为从 `GatewayConfig` 构建（`get_model` 签名不变，调用方无感）
+- `.env` 的环境变量名只出现在 YAML 值里（沿用「只存变量名」约定）
+
+**2. trace 落 SQLite（60 分钟）——`app/gateway/trace_db.py`（P15-6）**
+- `TraceStore` 改为写 `sqlite3`（stdlib；表 `gateway_traces`：D06 现有字段 + 新增 `run_id/step_id/call_id/prompt_hash`，attempt_log 存 JSON 文本）
+- 写入时机不变（成功失败都记）；`GET /v1/llm/trace` 改查 SQLite（支持 `run_id / model / status` 过滤）；**跨进程可读**（同一文件，`check_same_thread=False` + 简单串行写即可，不引 ORM）
+- DB 文件路径可配置（默认 `trace.sqlite3`，测试用 `tmp_path`）
+
+**3. 关联字段（30 分钟）——ChatRequest + trace（P11）**
+- `ChatRequest` 加可选 `run_id / step_id / call_id: str | None = None`；Gateway 原样落进每条 trace
+- 非强制（裸调用为 NULL），但 Loop/带模板调用建议传——**验收里要按 `run_id` 聚合出完整调用树**
+
+**4. 修 D06 遗留：失败 trace 带 usage（30 分钟）**
+- `complete()` 的调用上下文维护 `last_usage`（HTTP 成功返回后即更新，校验失败也已有值）；`_record_failure` 带 `last_usage` 算 cost——schema 校验失败这类「HTTP 200 但校验失败」的调用，token/cost 不再记 0
+- 上游异常（HTTP 都没成功）仍可记 0——docstring 说明两种情况
+
+**5. Prompt hash（20 分钟）——P8 版本可追溯增量**
+- 渲染后计算 `sha256(system + user_template)[:12]` 存入 trace 的 `prompt_hash` 列——同 name+version 被改内容也能察觉
+
+**6. `exp/09_config_trace_sqlite.py`（40 分钟，真跑 + 负向）**
+- ① 正常启动（读 `gateway.yaml`）→ 非流式带模板调用（带 `run_id/step_id/call_id`）→ 流式调用
+- ② **改 `gateway.yaml` 的 fallback 顺序** → 重启 → trace 证明路由变了（配置外移的直接证据）
+- ③ **负向验证**：写一份坏 YAML（缩进错/缺字段）→ 启动 → 断言 Gateway 拒绝启动（进程退出/异常）
+- ④ **另开一个 python 进程**直接 `sqlite3` 读 trace 文件，按 `run_id` 聚合打印完整调用树（run → step → call → trace，含 cost 求和）
+- ⑤ `GET /v1/llm/trace?run_id=...` 过滤查询
+
+**7. `tests/`（50 分钟，≥10 条）**
+- YAML 正常加载 / 坏 YAML fail-fast（`ConfigError`）/ 缺字段 fail-fast
+- 注册表从 YAML 构建（`get_model` 行为不变——旧测试应无感通过）
+- SQLite 持久化：写入 → **新开连接**读回；按 `run_id`/`status` 过滤；跨进程（`tmp_path` 共享文件）
+- 关联字段：三字段落库可查
+- 失败 usage：schema 校验失败 → trace 的 `prompt_tokens` > 0
+- prompt_hash：同版本同内容 hash 一致；内容变了 hash 变
+- 旧 131 条全保留（TraceStore 换存储后旧 trace 测试按当天结构适配）
+
+**8. `内容更新.md`（10 分钟）**
+
+#### 不许做什么
+- 除 `pyyaml` 外新增任何第三方依赖（禁 ORM、禁 redis、禁 dotenv——env 加载沿用 D06 的 stdlib 版）
+- 配置解析失败时静默回退默认值（fail-fast 是本天验收项）
+- `yaml.load`（不安全；只用 `safe_load`）
+- 动 OpenAI Compatible / 鉴权限流 / Docker（明确不在本天范围）
+- 修改 `CH1-D01..D06` 的任何文件
+
+#### 验收（我会真跑）
+```bash
+cd Coding/CH1-D07 && ../.venv/bin/python -m pytest -q        # ≥145 passed（旧131 + 新≥10）
+../.venv/bin/python exp/09_config_trace_sqlite.py             # 含负向验证 + 跨进程 sqlite 读回
+sqlite3 CH1-D07/trace.sqlite3 "SELECT count(*) FROM gateway_traces"   # 独立进程读回 > 0
+grep -rn "sk-" CH1-D07/app CH1-D07/exp CH1-D07/tests | grep -v env   # 无泄漏
+```
+- [ ] 配置外移：改 YAML 换 fallback 顺序 → 重启后路由变化（trace 证明）；坏配置拒绝启动
+- [ ] trace 持久化：跨进程可读；`run_id/model/status` 过滤可用
+- [ ] `run_id/step_id/call_id` 落库；按 `run_id` 聚合出完整调用树 + cost 求和
+- [ ] 失败 trace 带usage（schema 失败场景 prompt_tokens > 0）
+- [ ] prompt_hash 入表；旧 131 条全保留；`内容更新.md` 三段
